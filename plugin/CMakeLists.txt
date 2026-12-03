@@ -24,6 +24,9 @@ juce_add_plugin(SF2
     COMPANY_NAME "SF2"
     PRODUCT_NAME "SF2"
     BUNDLE_ID "com.sf2.ambisonic"
+    # App icon: source art is Resources/icon/SF2-icon.svg (SF2.icns is the full macOS set).
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icon/SF2-icon-1024.png"
+    ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icon/SF2-icon-64.png"
     PLUGIN_MANUFACTURER_CODE Sftw
     PLUGIN_CODE Sf2a
     FORMATS ${SF2_FORMATS}
@@ -35,6 +38,16 @@ juce_add_plugin(SF2
     COPY_PLUGIN_AFTER_BUILD FALSE
     VST3_CATEGORIES Fx Spatial
     AU_MAIN_TYPE kAudioUnitType_Effect)
+
+# JUCE builds its own AppIcon.icns from ICON_BIG/ICON_SMALL with only a few sizes.
+# Swap in the full hand-rendered set (16 to 1024 px, @1x and @2x) on macOS.
+if(APPLE AND TARGET SF2_Standalone)
+    add_custom_command(TARGET SF2_Standalone POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy
+            "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icon/SF2.icns"
+            "$<TARGET_BUNDLE_CONTENT_DIR:SF2_Standalone>/Resources/AppIcon.icns"
+        VERBATIM)
+endif()
 
 target_sources(SF2 PRIVATE
     Source/Look.cpp
