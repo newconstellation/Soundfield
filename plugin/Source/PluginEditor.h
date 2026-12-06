@@ -184,6 +184,8 @@ private:
     SoundFieldView field;
     Knob yaw, pitch, roll;
 
+    juce::ComboBox standaloneOutput;            // standalone app only
+    juce::Rectangle<int> standaloneOutputCaption;
     Choice stereoType;
     Knob pattern, stereoAngle, abSpacing, gain, lfeCutoff, shotgunFocus;
     Switch shotgun;

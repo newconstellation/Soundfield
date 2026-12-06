@@ -59,17 +59,38 @@ public:
     /** Name of the current output layout, e.g. "Stereo" or "7.1.4". */
     juce::String getOutputDescription() const;
 
+    /** The layout SF2 decodes to: the host's output bus, or in the standalone app the one picked
+        in its Output menu (the app's own bus just follows the audio device's channel count). */
+    juce::AudioChannelSet getOutputLayout() const;
+
+    //==============================================================================
+    // Standalone Output menu (message thread).
+
+    bool isStandalone() const noexcept { return wrapperType == wrapperType_Standalone; }
+
+    /** Menu entries, in order. Binaural is the stereo layout with the binaural stereo type. */
+    static juce::StringArray getStandaloneOutputNames();
+    int getStandaloneOutput() const;
+    void setStandaloneOutput (int index);
+
     double getCurrentSampleRate() const noexcept { return currentSampleRate; }
 
 private:
     static constexpr int stateVersion = 2;
 
     void configureEngineForLayout();
+    void processStandalone (juce::AudioBuffer<float>&, int numIn, int numOut, const sf2::EngineParams&) noexcept;
     void timerCallback() override;
     sf2::EngineParams readParams() const noexcept;
 
     sf2::Engine engine;
     bool outputIsBFormat = false;
+    bool prepared = false;
+
+    // Standalone only: the chosen output layout and a buffer to decode into before it is
+    // copied to however many outputs the audio device has.
+    juce::AudioChannelSet standaloneLayout = juce::AudioChannelSet::stereo();
+    juce::AudioBuffer<float> standaloneScratch;
 
     std::atomic<float>* inputFormat = nullptr;
     std::atomic<float>* micModel = nullptr;

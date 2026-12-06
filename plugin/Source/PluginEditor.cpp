@@ -486,6 +486,23 @@ SF2AudioProcessorEditor::SF2AudioProcessorEditor (SF2AudioProcessor& proc)
     for (auto& m : outputMeters)
         addChildComponent (m);
 
+    if (processor.isStandalone())
+    {
+        // A host sets the output layout; the standalone app picks it here instead.
+        standaloneOutput.addItemList (SF2AudioProcessor::getStandaloneOutputNames(), 1);
+        standaloneOutput.setSelectedItemIndex (processor.getStandaloneOutput(), juce::dontSendNotification);
+        standaloneOutput.setTitle ("Output format");
+        standaloneOutput.setTooltip ("What SF2 decodes to. Channels play on the audio device's outputs in order; "
+                                     "Mono plays on every output.");
+        standaloneOutput.onChange = [this]
+        {
+            processor.setStandaloneOutput (standaloneOutput.getSelectedItemIndex());
+            numMeters = -1;   // rebuild the output meters for the new layout
+            updateEnablement();
+        };
+        addAndMakeVisible (standaloneOutput);
+    }
+
     loadSofa.setTooltip ("Load a measured HRTF set (.sofa) for binaural output");
     loadSofa.onClick = [this] { chooseSofa(); };
     headModel.setTooltip ("Use the built-in spherical head model for binaural output");
@@ -586,6 +603,13 @@ void SF2AudioProcessorEditor::paint (juce::Graphics& g)
     g.setFont (sf2ui::uiFont (12.0f, true));
     g.drawText (outputText, outHead, juce::Justification::centredRight);
 
+    if (! standaloneOutputCaption.isEmpty())
+    {
+        g.setColour (colour::dim);
+        g.setFont (sf2ui::uiFont (11.0f));
+        g.drawText ("Output format", standaloneOutputCaption, juce::Justification::centredLeft);
+    }
+
     // HRTF line.
     if (! hrtfArea.isEmpty())
     {
@@ -684,7 +708,20 @@ void SF2AudioProcessorEditor::resized()
     {
         auto r = panels.output.reduced (space::large);
         r.removeFromTop (captionHeight + space::small);
-        stereoType.setBounds (r.removeFromTop (choiceHeight));
+        if (processor.isStandalone())
+        {
+            auto top = r.removeFromTop (choiceHeight);
+            auto left = top.removeFromLeft (top.getWidth() / 2 - space::unit);
+            top.removeFromLeft (2 * space::unit);
+            standaloneOutputCaption = left.removeFromTop (captionHeight);
+            left.removeFromTop (2);
+            standaloneOutput.setBounds (left.removeFromTop (28));
+            stereoType.setBounds (top);
+        }
+        else
+        {
+            stereoType.setBounds (r.removeFromTop (choiceHeight));
+        }
         r.removeFromTop (space::medium);
 
         auto row = r.removeFromTop (156);
@@ -789,12 +826,13 @@ void SF2AudioProcessorEditor::timerCallback()
     for (std::size_t c = 0; c < 4; ++c)
         capsules[c].meter.setPeak (meters.inputPeak[c].exchange (0.0f, std::memory_order_relaxed));
 
-    const int outs = juce::jmin (processor.getTotalNumOutputChannels(), sf2::Engine::maxOutputs);
+    const auto outputLayout = processor.getOutputLayout();
+    const int outs = juce::jmin (outputLayout.size(), sf2::Engine::maxOutputs);
     if (outs != numMeters)
     {
         numMeters = outs;
         meterNames.clear();
-        const auto set = processor.getChannelLayoutOfBus (false, 0);
+        const auto& set = outputLayout;
         for (int o = 0; o < outs; ++o)
         {
             const auto type = set.getTypeOfChannel (o);
@@ -831,6 +869,9 @@ void SF2AudioProcessorEditor::timerCallback()
         }
         loadSofa.setTooltip (problem.isNotEmpty() ? problem : "Load a measured HRTF set (.sofa) for binaural output");
         updateEnablement();
+        if (processor.isStandalone() && ! standaloneOutput.isPopupActive()
+            && standaloneOutput.getSelectedItemIndex() != processor.getStandaloneOutput())
+            standaloneOutput.setSelectedItemIndex (processor.getStandaloneOutput(), juce::dontSendNotification);
         repaint (getLocalBounds().removeFromTop (72));   // Live colour of the latency readout
     }
 }
