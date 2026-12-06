@@ -33,6 +33,9 @@ juce_add_plugin(SF2
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD FALSE
+    # macOS gives the standalone app silent input unless it declares why it needs the mic.
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "SF2 needs audio input to decode your ambisonic microphone's capsule signals."
     VST3_CATEGORIES Fx Spatial
     AU_MAIN_TYPE kAudioUnitType_Effect)
 
