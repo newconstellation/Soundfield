@@ -30,9 +30,20 @@ int main (int argc, char* argv[])
         if (auto* p = proc.apvts.getParameter (sf2::params::stereoType))
             p->setValueNotifyingHost (p->convertTo0to1 (5.0f));
 
-    if (argc > 3 && juce::String (argv[3]) == "live")
+    // Extra words after the layout: "live", "2d" (orientation control's 2D look), "rotated".
+    juce::StringArray extras;
+    for (int i = 3; i < argc; ++i)
+        extras.add (argv[i]);
+
+    if (extras.contains ("live"))
         if (auto* p = proc.apvts.getParameter (sf2::params::liveMode))
             p->setValueNotifyingHost (1.0f);
+    if (extras.contains ("2d"))
+        proc.apvts.state.setProperty ("orientationLook", "2D", nullptr);
+    if (extras.contains ("rotated"))
+        for (auto [id, v] : { std::pair { sf2::params::yaw, 30.0f }, { sf2::params::pitch, 15.0f }, { sf2::params::roll, -10.0f } })
+            if (auto* p = proc.apvts.getParameter (id))
+                p->setValueNotifyingHost (p->convertTo0to1 (v));
 
     const int block = 512;
     proc.prepareToPlay (48000.0, block);

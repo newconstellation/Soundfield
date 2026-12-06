@@ -42,6 +42,7 @@ juce_add_plugin(SF2
 target_sources(SF2 PRIVATE
     Source/Look.cpp
     Source/PluginEditor.cpp
+    Source/OrientationView.cpp
     Source/PluginProcessor.cpp
     Source/Parameters.cpp)
 

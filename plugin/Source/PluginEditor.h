@@ -12,6 +12,7 @@
 
 #include "Look.h"
 #include "PluginProcessor.h"
+#include "OrientationView.h"
 
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <sf2/SoundFieldMap.h>
@@ -182,6 +183,7 @@ private:
     std::array<Capsule, 4> capsules;
 
     SoundFieldView field;
+    OrientationView orientationControl;
     Knob yaw, pitch, roll;
 
     juce::ComboBox standaloneOutput;            // standalone app only
