@@ -774,9 +774,7 @@ void SF2AudioProcessorEditor::updateEnablement()
     const bool coincident = stereo && type == static_cast<int> (sf2::StereoType::Coincident);
     const bool live = mode.isLive();
 
-    micModel.setEnabled (aFormat);
-    orientation.setEnabled (aFormat);
-    windHighPass.setEnabled (aFormat);
+    micModel.setEnabled (aFormat);   // mounting and HPF apply to B-format input too
     spacingCorrection.setEnabled (aFormat && ! live);
     spacingCorrection.button.setTooltip (live ? "Live mode skips spacing correction to save 0.7 ms."
                                               : "Corrects the capsules' spacing for a flatter response at high frequencies. Adds 0.7 ms.");
@@ -873,9 +871,21 @@ void SF2AudioProcessorEditor::timerCallback()
         }
         loadSofa.setTooltip (problem.isNotEmpty() ? problem : "Load a measured HRTF set (.sofa) for binaural output");
         updateEnablement();
-        if (processor.isStandalone() && ! standaloneOutput.isPopupActive()
-            && standaloneOutput.getSelectedItemIndex() != processor.getStandaloneOutput())
-            standaloneOutput.setSelectedItemIndex (processor.getStandaloneOutput(), juce::dontSendNotification);
+        if (processor.isStandalone() && ! standaloneOutput.isPopupActive())
+        {
+            // Formats needing more outputs than the device has are listed but can't be picked.
+            const int outs = processor.getDeviceOutputs();
+            const auto names = SF2AudioProcessor::getStandaloneOutputNames();
+            for (int i = 0; i < names.size(); ++i)
+            {
+                const int needs = SF2AudioProcessor::getStandaloneOutputChannels (i);
+                const bool fits = outs <= 0 || needs <= outs;
+                standaloneOutput.setItemEnabled (i + 1, fits);
+                standaloneOutput.changeItemText (i + 1, fits ? names[i] : names[i] + "  (needs " + juce::String (needs) + " outputs)");
+            }
+            if (standaloneOutput.getSelectedItemIndex() != processor.getStandaloneOutput())
+                standaloneOutput.setSelectedItemIndex (processor.getStandaloneOutput(), juce::dontSendNotification);
+        }
         repaint (getLocalBounds().removeFromTop (72));   // Live colour of the latency readout
     }
 }
