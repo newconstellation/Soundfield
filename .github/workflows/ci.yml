@@ -14,6 +14,10 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      # Developer ID signing and notarization turn on once these repository secrets exist
+      # (see packaging/SIGNING-macOS.md). Without them the build is signed ad hoc, as before.
+      SIGNING: ${{ secrets.MACOS_CERT_P12 != '' && secrets.APPLE_APP_PASSWORD != '' && 'yes' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -45,6 +49,16 @@ jobs:
       - name: Unit tests
         run: ctest --test-dir build -C Release --output-on-failure
 
+      - name: Sign and notarize (macOS)
+        if: runner.os == 'macOS' && env.SIGNING == 'yes'
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: packaging/sign-macos.sh build/plugin/SF2_artefacts/Release
+
       - name: Download pluginval
         shell: bash
         run: |
@@ -72,6 +86,7 @@ jobs:
           if [ -d "$ART/AU" ]; then cp -R "$ART/AU/SF2.component" dist/SF2/; fi
           cp -R "$ART/Standalone/"* dist/SF2/
           cp "packaging/INSTALL-$RUNNER_OS.txt" dist/SF2/INSTALL.txt
+          if [ "$SIGNING" = "yes" ]; then echo "signed" > signed.txt; else echo "unsigned" > signed.txt; fi
           ZIP="SF2-$VERSION-$RUNNER_OS.zip"
           case "$RUNNER_OS" in
             macOS)   (cd dist && ditto -c -k --keepParent SF2 "../$ZIP") ;;
@@ -84,7 +99,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: SF2-${{ runner.os }}
-          path: ${{ env.ZIP }}
+          path: |
+            ${{ env.ZIP }}
+            signed.txt
           if-no-files-found: error
 
   release:
@@ -108,9 +125,16 @@ jobs:
         run: |
           VERSION=$(sed -n 's/^project(SF2 VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
           TAG="v$VERSION"
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" packages/*.zip --clobber
+          if grep -q '^signed' packages/signed.txt 2>/dev/null; then
+            SIGN_NOTE="Signed with a Developer ID and notarized by Apple."
           else
-            gh release create "$TAG" packages/*.zip --target "$GITHUB_SHA" --title "SF2 $VERSION" \
-              --notes "Download for macOS: VST3, Audio Unit and the SF2 standalone app. Unzip and see INSTALL.txt. Builds are not code-signed yet."
+            SIGN_NOTE="Not code-signed yet: see INSTALL.txt for the one-time Terminal step."
+          fi
+          NOTES="Download for macOS: VST3, Audio Unit and the SF2 standalone app. Unzip and see INSTALL.txt. $SIGN_NOTE"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            # Re-running CI on main (Actions > CI > Run workflow) replaces the zip, e.g. with a signed one.
+            gh release upload "$TAG" packages/*.zip --clobber
+            gh release edit "$TAG" --notes "$NOTES"
+          else
+            gh release create "$TAG" packages/*.zip --target "$GITHUB_SHA" --title "SF2 $VERSION" --notes "$NOTES"
           fi
