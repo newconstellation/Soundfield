@@ -65,7 +65,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
 
     // v1.1
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { spacingCorrection, 2 }, "Capsule spacing correction", true));
-    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { windHighPass, 2 }, "Wind high-pass",
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { windHighPass, 2 }, "HPF",
                     NormalisableRange<float> (0.0f, 200.0f, 1.0f), 0.0f,
                     AudioParameterFloatAttributes().withStringFromValueFunction (
                         [] (float v, int) { return v < 10.0f ? String ("Off") : String (roundToInt (v)) + " Hz"; })));
