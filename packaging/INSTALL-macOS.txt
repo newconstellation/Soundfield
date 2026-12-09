@@ -9,13 +9,14 @@ Contents
 Install
   1. Copy SF2.vst3 to      ~/Library/Audio/Plug-Ins/VST3/
   2. Copy SF2.component to ~/Library/Audio/Plug-Ins/Components/
-  3. This build is not signed by Apple yet, so macOS blocks it the first time. In Terminal run:
+  3. Signed releases open straight away. If macOS instead says SF2 "can't be opened" or is from an
+     unidentified developer (an unsigned build), run this in Terminal:
        xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/VST3/SF2.vst3
        xattr -dr com.apple.quarantine ~/Library/Audio/Plug-Ins/Components/SF2.component
      (and the same for SF2.app if you use it), then restart your DAW and rescan plug-ins.
 
 Use
-  Standalone app: copy SF2.app to /Applications and run the xattr line above for it:
+  Standalone app: copy SF2.app to /Applications (for an unsigned build, also run):
        xattr -dr com.apple.quarantine /Applications/SF2.app
   Open it and allow microphone access when macOS asks (if you said no, turn SF2 on under
   System Settings > Privacy & Security > Microphone). Pick your interface under INPUT at the bottom
