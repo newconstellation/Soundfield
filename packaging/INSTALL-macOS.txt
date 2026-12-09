@@ -15,6 +15,13 @@ Install
      (and the same for SF2.app if you use it), then restart your DAW and rescan plug-ins.
 
 Use
-  Put SF2 on a 4-channel track carrying your A-format (or B-format) recording, pick your
+  Standalone app: copy SF2.app to /Applications and run the xattr line above for it:
+       xattr -dr com.apple.quarantine /Applications/SF2.app
+  Open it and allow microphone access when macOS asks (if you said no, turn SF2 on under
+  System Settings > Privacy & Security > Microphone). Pick your interface under INPUT at the bottom
+  of the window and the four inputs the mic is on, then your headphones or speakers under OUTPUT.
+  Choose what to listen to in the Output panel's "Output format" menu.
+
+  Plug-in: put SF2 on a 4-channel track carrying your A-format (or B-format) recording, pick your
   microphone and the output format. Binaural: set "Stereo output" to Binaural on a stereo
   output; "Load SOFA..." takes any .sofa HRTF file.

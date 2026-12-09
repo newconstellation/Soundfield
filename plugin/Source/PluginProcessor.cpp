@@ -39,6 +39,31 @@ std::optional<sf2::SpeakerRole> roleFor (CT type) noexcept
     return std::nullopt;
 }
 
+// The standalone Output menu. Index 2 (Binaural) is stereo with the binaural stereo type.
+struct StandaloneOutput { const char* name; juce::AudioChannelSet set; };
+
+const std::vector<StandaloneOutput>& standaloneOutputs()
+{
+    using S = juce::AudioChannelSet;
+    static const std::vector<StandaloneOutput> list {
+        { "Mono",        S::mono() },
+        { "Stereo",      S::stereo() },
+        { "Binaural",    S::stereo() },
+        { "Quad",        S::quadraphonic() },
+        { "5.0",         S::create5point0() },
+        { "5.1",         S::create5point1() },
+        { "7.1",         S::create7point1() },
+        { "5.1.2",       S::create5point1point2() },
+        { "5.1.4",       S::create5point1point4() },
+        { "7.1.2",       S::create7point1point2() },
+        { "7.1.4",       S::create7point1point4() },
+        { "B-format",    S::ambisonic (1) },
+    };
+    return list;
+}
+
+constexpr int binauralIndex = 2;
+
 bool isSpeakerLayout (const juce::AudioChannelSet& set)
 {
     if (set.isDisabled() || set.isDiscreteLayout() || set.size() > sf2::Engine::maxOutputs)
@@ -89,13 +114,70 @@ bool SF2AudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) cons
     if (layouts.getMainInputChannels() != 4)
         return false;
 
+    // The standalone app decodes to the layout picked in its Output menu and copies it to however
+    // many outputs the audio device has, so its bus only has to match the device's channel count.
+    if (isStandalone())
+        return layouts.getMainOutputChannels() >= 1 && layouts.getMainOutputChannels() <= sf2::Engine::maxOutputs;
+
     const auto out = layouts.getMainOutputChannelSet();
     return out == juce::AudioChannelSet::ambisonic (1) || isSpeakerLayout (out);
 }
 
+juce::AudioChannelSet SF2AudioProcessor::getOutputLayout() const
+{
+    return isStandalone() ? standaloneLayout : getChannelLayoutOfBus (false, 0);
+}
+
+juce::StringArray SF2AudioProcessor::getStandaloneOutputNames()
+{
+    juce::StringArray names;
+    for (const auto& o : standaloneOutputs())
+        names.add (o.name);
+    return names;
+}
+
+int SF2AudioProcessor::getStandaloneOutput() const
+{
+    const bool binaural = juce::roundToInt (stereoType->load()) == static_cast<int> (sf2::StereoType::Binaural);
+    const auto& list = standaloneOutputs();
+    for (int i = 0; i < static_cast<int> (list.size()); ++i)
+        if (list[static_cast<std::size_t> (i)].set == standaloneLayout
+            && (list[static_cast<std::size_t> (i)].set != juce::AudioChannelSet::stereo() || binaural == (i == binauralIndex)))
+            return i;
+    return 1;
+}
+
+void SF2AudioProcessor::setStandaloneOutput (int index)
+{
+    const auto& list = standaloneOutputs();
+    if (! isStandalone() || index < 0 || index >= static_cast<int> (list.size()))
+        return;
+
+    auto* typeParam = apvts.getParameter (sf2::params::stereoType);
+    const int binaural = static_cast<int> (sf2::StereoType::Binaural);
+    if (index == binauralIndex)
+        typeParam->setValueNotifyingHost (typeParam->convertTo0to1 (static_cast<float> (binaural)));
+    else if (index == 1 && juce::roundToInt (stereoType->load()) == binaural)
+        typeParam->setValueNotifyingHost (typeParam->convertTo0to1 (static_cast<float> (sf2::StereoType::Coincident)));
+
+    const auto& wanted = list[static_cast<std::size_t> (index)].set;
+    if (wanted == standaloneLayout)
+        return;
+
+    // Holds the callback lock, so no block runs while the engine is reconfigured.
+    suspendProcessing (true);
+    standaloneLayout = wanted;
+    if (prepared)
+    {
+        configureEngineForLayout();
+        engine.reset();
+    }
+    suspendProcessing (false);
+}
+
 void SF2AudioProcessor::configureEngineForLayout()
 {
-    const auto out = getChannelLayoutOfBus (false, 0);
+    const auto out = getOutputLayout();
     outputIsBFormat = (out == juce::AudioChannelSet::ambisonic (1));
 
     if (outputIsBFormat)
@@ -121,6 +203,9 @@ void SF2AudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     engine.getBinaural().setLowLatency (liveMode->load() > 0.5f);
     engine.prepare (sampleRate, samplesPerBlock);
     configureEngineForLayout();
+    if (isStandalone())
+        standaloneScratch.setSize (sf2::Engine::maxOutputs, juce::jmax (1, samplesPerBlock));
+    prepared = true;
     engine.setShotgunEnabled (shotgunOn->load() > 0.5f);
     const int latency = engine.getLatencySamples (readParams());
     wantedLatency.store (latency);
@@ -181,12 +266,51 @@ void SF2AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const int numOut = getTotalNumOutputChannels();
     const int channels = buffer.getNumChannels();
 
+    if (isStandalone())
+    {
+        processStandalone (buffer, juce::jmin (numIn, channels), juce::jmin (numOut, channels), params);
+        return;
+    }
+
     engine.process (buffer.getArrayOfReadPointers(), juce::jmin (numIn, channels),
                     buffer.getArrayOfWritePointers(), juce::jmin (numOut, channels),
                     buffer.getNumSamples(), params);
 
     for (int ch = numOut; ch < channels; ++ch)
         buffer.clear (ch, 0, buffer.getNumSamples());
+}
+
+void SF2AudioProcessor::processStandalone (juce::AudioBuffer<float>& buffer, int numIn, int numOut,
+                                           const sf2::EngineParams& params) noexcept
+{
+    // Decode to the chosen layout, then copy it to the device's outputs: mono goes to every
+    // output, other layouts channel by channel (a layout wider than the device loses its extra channels).
+    const int formatChannels = juce::jmin (standaloneLayout.size(), standaloneScratch.getNumChannels());
+    const int total = buffer.getNumSamples();
+    const int chunk = juce::jmax (1, standaloneScratch.getNumSamples());
+
+    std::array<const float*, 4> ins {};
+    std::array<float*, sf2::Engine::maxOutputs> outs {};
+
+    for (int start = 0; start < total; start += chunk)
+    {
+        const int len = juce::jmin (chunk, total - start);
+        for (int c = 0; c < numIn && c < 4; ++c)
+            ins[static_cast<std::size_t> (c)] = buffer.getReadPointer (c, start);
+        for (int c = 0; c < formatChannels; ++c)
+            outs[static_cast<std::size_t> (c)] = standaloneScratch.getWritePointer (c);
+
+        engine.process (ins.data(), juce::jmin (numIn, 4), outs.data(), formatChannels, len, params);
+
+        for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+        {
+            const int src = formatChannels == 1 ? 0 : ch;
+            if (ch < numOut && src < formatChannels)
+                buffer.copyFrom (ch, start, standaloneScratch, src, 0, len);
+            else
+                buffer.clear (ch, start, len);
+        }
+    }
 }
 
 void SF2AudioProcessor::timerCallback()
@@ -241,7 +365,7 @@ juce::String SF2AudioProcessor::getHrtfName() const
 
 juce::String SF2AudioProcessor::getOutputDescription() const
 {
-    const auto out = getChannelLayoutOfBus (false, 0);
+    const auto out = getOutputLayout();
     if (out == juce::AudioChannelSet::ambisonic (1))
         return "B-format";
     if (out == juce::AudioChannelSet::mono())
@@ -254,7 +378,7 @@ juce::String SF2AudioProcessor::getOutputDescription() const
 std::vector<SF2AudioProcessor::Marker> SF2AudioProcessor::getMarkers() const
 {
     std::vector<Marker> markers;
-    const auto out = getChannelLayoutOfBus (false, 0);
+    const auto out = getOutputLayout();
     if (out == juce::AudioChannelSet::ambisonic (1))
         return markers;
 
@@ -286,6 +410,8 @@ void SF2AudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     auto state = apvts.copyState();
     state.setProperty ("stateVersion", stateVersion, nullptr);
     state.setProperty ("sofaFile", sofaFile.getFullPathName(), nullptr);
+    if (isStandalone())
+        state.setProperty ("standaloneOutput", getStandaloneOutput(), nullptr);
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
 }
@@ -300,7 +426,11 @@ void SF2AudioProcessor::setStateInformation (const void* data, int sizeInBytes)
     auto state = juce::ValueTree::fromXml (*xml);
     const auto path = state.getProperty ("sofaFile").toString();
     state.removeProperty ("sofaFile", nullptr);
+    const int savedOutput = state.getProperty ("standaloneOutput", -1);
+    state.removeProperty ("standaloneOutput", nullptr);
     apvts.replaceState (state);
+    if (savedOutput >= 0)
+        setStandaloneOutput (savedOutput);
 
     if (path.isEmpty() || ! juce::File::isAbsolutePath (path))
     {

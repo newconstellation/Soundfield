@@ -24,6 +24,9 @@ juce_add_plugin(SF2
     COMPANY_NAME "SF2"
     PRODUCT_NAME "SF2"
     BUNDLE_ID "com.sf2.ambisonic"
+    # App icon: source art is Resources/icon/SF2-icon.svg (SF2.icns is the full macOS set).
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icon/SF2-icon-1024.png"
+    ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icon/SF2-icon-64.png"
     PLUGIN_MANUFACTURER_CODE Sftw
     PLUGIN_CODE Sf2a
     FORMATS ${SF2_FORMATS}
@@ -33,12 +36,44 @@ juce_add_plugin(SF2
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD FALSE
+    # macOS gives the standalone app silent input unless it declares why it needs the mic.
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "SF2 needs audio input to decode your ambisonic microphone's capsule signals."
     VST3_CATEGORIES Fx Spatial
     AU_MAIN_TYPE kAudioUnitType_Effect)
+
+# The standalone app has its own window, menus and device strip (Source/standalone).
+target_compile_definitions(SF2 PUBLIC JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP=1)
+
+if(TARGET SF2_Standalone)
+    target_sources(SF2_Standalone PRIVATE
+        Source/standalone/StandaloneApp.cpp
+        Source/standalone/DeviceBar.cpp)
+    if(APPLE)
+        target_sources(SF2_Standalone PRIVATE Source/standalone/MicPermission_mac.mm)
+        target_link_libraries(SF2_Standalone PRIVATE "-framework AVFoundation")
+    else()
+        target_sources(SF2_Standalone PRIVATE Source/standalone/MicPermission_other.cpp)
+    endif()
+    target_link_libraries(SF2_Standalone PRIVATE sf2dsp)
+endif()
+
+# JUCE builds its own AppIcon.icns from ICON_BIG/ICON_SMALL with only a few sizes.
+# Swap in the full hand-rendered set (16 to 1024 px, @1x and @2x) on macOS, then sign the
+# finished bundle ad hoc: macOS only remembers the microphone permission for a signed app.
+if(APPLE AND TARGET SF2_Standalone)
+    add_custom_command(TARGET SF2_Standalone POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy
+            "${CMAKE_CURRENT_SOURCE_DIR}/Resources/icon/SF2.icns"
+            "$<TARGET_BUNDLE_CONTENT_DIR:SF2_Standalone>/Resources/AppIcon.icns"
+        COMMAND codesign --force --sign - "$<TARGET_BUNDLE_DIR:SF2_Standalone>"
+        VERBATIM)
+endif()
 
 target_sources(SF2 PRIVATE
     Source/Look.cpp
     Source/PluginEditor.cpp
+    Source/OrientationView.cpp
     Source/PluginProcessor.cpp
     Source/Parameters.cpp)
 

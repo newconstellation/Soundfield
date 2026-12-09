@@ -8,7 +8,7 @@ See [docs/DESIGN.md](docs/DESIGN.md) for the research and design.
 ## Download
 
 Ready-to-use macOS builds (VST3, AU, standalone app; Windows and Linux are paused for now) are on the
-[Releases page](https://github.com/jstg-235/SF2/releases). Unzip and follow `INSTALL.txt`. Builds are not code-signed yet.
+[Releases page](https://github.com/newconstellation/soundfield/releases). Unzip and follow `INSTALL.txt`. Builds are not code-signed yet.
 
 ## Status
 
@@ -34,6 +34,13 @@ Window
 - Live sound-field heat map (colour-blind-safe palette) with markers where the outputs point. Drag the map to rotate the scene; double-click a spot to bring it to the front
 - Rotary controls with typed entry, double-click to reset, Shift-drag for fine control and mouse wheel. The polar-pattern dial draws the virtual mic's pickup shape as you turn it
 - Capsule and output level meters with a dB scale, peak hold and channel names; latency readout in the header
+
+Standalone app (macOS)
+- Runs SF2 without a DAW: plug the mic's interface in, pick it under **Input**, pick headphones or speakers under **Output**, and listen
+- The strip under the window picks the input device and which four inputs carry the mic, the output device and the first output, and shows the sample rate and buffer size. **Audio Settings...** (Cmd+,) has the sample rate, buffer size and every channel
+- The Output panel's **Output format** menu picks what SF2 decodes to (mono, stereo, binaural, surround up to 7.1.4, or B-format); its channels play from the first output in order
+- The input starts live; **Mute input** (Cmd+Shift+M) silences it if speakers feed back. macOS asks for microphone access on first launch
+- File menu: Open Preset (Cmd+O), Save Preset As (Cmd+S) and Reset to Default Settings. Settings and devices are remembered between launches
 
 Formats: VST3 and Standalone on all platforms, AU on macOS. AAX later.
 
