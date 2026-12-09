@@ -112,5 +112,5 @@ jobs:
             gh release upload "$TAG" packages/*.zip --clobber
           else
             gh release create "$TAG" packages/*.zip --target "$GITHUB_SHA" --title "SF2 $VERSION" \
-              --notes "Downloads for macOS (VST3, AU, app), Windows (VST3, app) and Linux (VST3, app). Unzip and see INSTALL.txt. Builds are not code-signed yet."
+              --notes "Download for macOS: VST3, Audio Unit and the SF2 standalone app. Unzip and see INSTALL.txt. Builds are not code-signed yet."
           fi

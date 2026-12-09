@@ -114,6 +114,11 @@ bool SF2AudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) cons
     if (layouts.getMainInputChannels() != 4)
         return false;
 
+    // The standalone app decodes to the layout picked in its Output menu and copies it to however
+    // many outputs the audio device has, so its bus only has to match the device's channel count.
+    if (isStandalone())
+        return layouts.getMainOutputChannels() >= 1 && layouts.getMainOutputChannels() <= sf2::Engine::maxOutputs;
+
     const auto out = layouts.getMainOutputChannelSet();
     return out == juce::AudioChannelSet::ambisonic (1) || isSpeakerLayout (out);
 }
