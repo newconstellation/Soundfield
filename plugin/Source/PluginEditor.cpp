@@ -440,7 +440,7 @@ SF2AudioProcessorEditor::SF2AudioProcessorEditor (SF2AudioProcessor& proc)
       micModel (apvts, p::micModel, "Microphone"),
       orientation (apvts, p::orientation, "Mounting"),
       spacingCorrection (apvts, p::spacingCorrection, "Spacing correction"),
-      windHighPass (apvts, p::windHighPass, "Wind filter", Knob::Kind::Small),
+      windHighPass (apvts, p::windHighPass, "HPF", Knob::Kind::Small),
       field (apvts),
       orientationControl (apvts),
       yaw (apvts, p::yaw, "Rotate", Knob::Kind::Small, true),
@@ -459,7 +459,7 @@ SF2AudioProcessorEditor::SF2AudioProcessorEditor (SF2AudioProcessor& proc)
     setLookAndFeel (&look);
 
     spacingCorrection.button.setTooltip ("Corrects the capsules' spacing for a flatter response at high frequencies. Adds 0.7 ms.");
-    windHighPass.dial.setTooltip ("Steep high-pass on the capsules against wind and handling noise.");
+    windHighPass.dial.setTooltip ("HPF: steep high-pass filter on the capsules, against wind, handling noise and rumble.");
     shotgun.button.setTooltip ("Narrows a mono virtual mic beyond hypercardioid.");
 
     for (auto* c : std::initializer_list<juce::Component*> { &mode, &inputFormat, &micModel, &orientation, &spacingCorrection,

@@ -17,7 +17,7 @@ v1.2: a redesigned window and a Live (low-latency) mode, on top of the v1.1 "qua
 Input
 - A-format input for RØDE NT-SF1, SoundField SPS200, Sennheiser AMBEO VR, Core Sound TetraMic and Zoom H3-VR, or B-format in FuMa or AmbiX
 - Capsule spacing correction (on by default): frequency-dependent A-to-B per mic model, designed by least squares against the ideal response, fading to diffuse-field gain above the array's aliasing frequency, capped at +6 dB. Adds 32 samples (0.7 ms) at 48 kHz. The capsule radii are estimates until we measure real units
-- Per-capsule trim (±6 dB) and polarity, and a 4th-order wind high-pass (off, 10 to 200 Hz)
+- Per-capsule trim (±6 dB) and polarity, and a 4th-order high-pass filter, HPF (off, 10 to 200 Hz), against wind and handling noise
 - Mic orientation (upright, inverted, end-fire) and scene rotate, tilt and tumble
 
 Output
