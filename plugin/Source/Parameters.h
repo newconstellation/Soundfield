@@ -2,6 +2,9 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <cmath>
+#include <iterator>
+
 namespace sf2::params
 {
 
@@ -40,5 +43,20 @@ juce::String capsuleTrim (int capsule);
 juce::String capsuleInvert (int capsule);
 
 juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+
+/** Named first-order polar patterns, by figure-8 share (the pattern parameter's value). The
+    parameter's readout, the pattern menu and the Control menu's presets use these. */
+struct NamedPattern { float value; const char* name; };
+inline constexpr NamedPattern namedPatterns[] = { { 0.0f, "Omni" }, { 0.3f, "Wide cardioid" }, { 0.5f, "Cardioid" },
+                                                  { 0.63f, "Supercardioid" }, { 0.75f, "Hypercardioid" }, { 1.0f, "Figure-8" } };
+
+/** Index into namedPatterns of the pattern within 0.005 of `value`, or -1. */
+inline int namedPatternIndex (float value) noexcept
+{
+    for (int i = 0; i < static_cast<int> (std::size (namedPatterns)); ++i)
+        if (std::abs (value - namedPatterns[i].value) < 0.005f)
+            return i;
+    return -1;
+}
 
 } // namespace sf2::params

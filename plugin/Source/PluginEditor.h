@@ -12,6 +12,7 @@
 
 #include "Look.h"
 #include "PluginProcessor.h"
+#include "MountingView.h"
 #include "OrientationView.h"
 
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -57,6 +58,8 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void enablementChanged() override { repaint(); }
+
+    juce::ComboBox& comboBox() noexcept { return box; }
 
 private:
     juce::String caption;
@@ -178,6 +181,7 @@ private:
     ModeSwitch mode;
 
     Choice inputFormat, micModel, orientation;
+    MountingView mountingPicture;
     Switch spacingCorrection;
     Knob windHighPass;
     std::array<Capsule, 4> capsules;
@@ -189,7 +193,9 @@ private:
     juce::ComboBox standaloneOutput;            // standalone app only
     juce::Rectangle<int> standaloneOutputCaption;
     Choice stereoType;
-    Knob pattern, stereoAngle, abSpacing, gain, lfeCutoff, shotgunFocus;
+    Knob pattern;
+    PatternMenu patternMenu;
+    Knob stereoAngle, abSpacing, gain, lfeCutoff, shotgunFocus;
     Switch shotgun;
     Choice bFormatOut;
     juce::TextButton loadSofa { "Load SOFA..." }, headModel { "Head model" };
