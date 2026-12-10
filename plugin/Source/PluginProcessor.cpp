@@ -78,10 +78,7 @@ bool isSpeakerLayout (const juce::AudioChannelSet& set)
 SF2AudioProcessor::SF2AudioProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput ("Mic In", juce::AudioChannelSet::ambisonic (1), true)
-                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
-                          // Raw capsule (or B-format) signals for recording alongside the mix. Off by
-                          // default so existing sessions keep their routing; hosts can switch it on.
-                          .withOutput ("Mic Direct", juce::AudioChannelSet::ambisonic (1), false)),
+                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "PARAMS", sf2::params::createLayout())
 {
     namespace p = sf2::params;
@@ -119,15 +116,6 @@ bool SF2AudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) cons
 {
     if (layouts.getMainInputChannels() != 4)
         return false;
-
-    // Mic Direct bus: off, or the four input channels under whatever 4-channel name the host
-    // gives them. The standalone app keeps it off and routes direct outs on its main bus instead.
-    if (layouts.outputBuses.size() > 1)
-    {
-        const auto& direct = layouts.outputBuses.getReference (1);
-        if (! direct.isDisabled() && (isStandalone() || direct.size() != sf2::DirectOuts::numChannels))
-            return false;
-    }
 
     // The standalone app decodes to the layout picked in its Output menu and copies it to however
     // many outputs the audio device has, so its bus only has to match the device's channel count.
@@ -225,8 +213,10 @@ void SF2AudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     engine.prepare (sampleRate, samplesPerBlock);
     configureEngineForLayout();
     if (isStandalone())
+    {
         standaloneScratch.setSize (sf2::Engine::maxOutputs, juce::jmax (1, samplesPerBlock));
-    directOuts.prepare (sampleRate, samplesPerBlock);
+        directOuts.prepare (sampleRate, samplesPerBlock);
+    }
     prepared = true;
     engine.setShotgunEnabled (shotgunOn->load() > 0.5f);
     const int latency = engine.getLatencySamples (readParams());
@@ -294,37 +284,18 @@ void SF2AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
 
     if (isStandalone())
     {
-        processStandalone (buffer, juce::jmin (numIn, channels), juce::jmin (getTotalNumOutputChannels(), channels), params);
+        processStandalone (buffer, juce::jmin (numIn, channels), juce::jmin (getTotalNumOutputChannels(), channels),
+                           params, latency);
         return;
     }
 
-    // The engine works in place, so keep the raw inputs for the direct outs first.
-    const int ins = juce::jmin (numIn, channels, sf2::DirectOuts::numChannels);
-    directOuts.write (buffer.getArrayOfReadPointers(), ins, buffer.getNumSamples());
-
-    const int numOut = juce::jmin (getMainBusNumOutputChannels(), channels);
+    const int numOut = juce::jmin (getTotalNumOutputChannels(), channels);
     engine.process (buffer.getArrayOfReadPointers(), juce::jmin (numIn, channels),
                     buffer.getArrayOfWritePointers(), numOut,
                     buffer.getNumSamples(), params);
 
     for (int ch = numOut; ch < channels; ++ch)
         buffer.clear (ch, 0, buffer.getNumSamples());
-
-    if (auto* direct = getBus (false, 1); direct != nullptr && direct->isEnabled())
-    {
-        std::array<float*, sf2::DirectOuts::numChannels> outs {};
-        const int first = getChannelIndexInProcessBlockBuffer (false, 1, 0);
-        for (int c = 0; c < direct->getNumberOfChannels() && c < sf2::DirectOuts::numChannels; ++c)
-            if (first + c < channels)
-                outs[static_cast<std::size_t> (c)] = buffer.getWritePointer (first + c);
-        directOuts.read (outs.data(), sf2::DirectOuts::numChannels, buffer.getNumSamples(), latency);
-    }
-}
-
-bool SF2AudioProcessor::isDirectBusEnabled() const
-{
-    auto* direct = getBus (false, 1);
-    return direct != nullptr && direct->isEnabled();
 }
 
 int SF2AudioProcessor::getStandaloneMainSpan() const
@@ -345,7 +316,7 @@ void SF2AudioProcessor::setStandaloneDirectOuts (int setting)
 }
 
 void SF2AudioProcessor::processStandalone (juce::AudioBuffer<float>& buffer, int numIn, int numOut,
-                                           const sf2::EngineParams& params) noexcept
+                                           const sf2::EngineParams& params, int latency) noexcept
 {
     // Decode to the chosen layout, then copy it to the device's outputs: mono goes to every
     // output, other layouts channel by channel (a layout wider than the device loses its extra channels).
@@ -356,7 +327,6 @@ void SF2AudioProcessor::processStandalone (juce::AudioBuffer<float>& buffer, int
     const int chunk = juce::jmax (1, standaloneScratch.getNumSamples());
     const int mainSpan = formatChannels == 1 ? 2 : formatChannels;
     const int directFirst = getStandaloneDirectOutsFirst (standaloneDirectOuts.load (std::memory_order_relaxed));
-    const int latency = wantedLatency.load (std::memory_order_relaxed);
 
     auto isDirect = [&] (int ch) { return directFirst >= 0 && ch >= juce::jmax (directFirst, mainSpan)
                                           && ch < directFirst + sf2::DirectOuts::numChannels; };

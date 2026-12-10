@@ -81,9 +81,9 @@ public:
     double getCurrentSampleRate() const noexcept { return currentSampleRate; }
 
     //==============================================================================
-    // Mic direct outs: the four raw input channels, delayed to line up with the decoded output.
-    // In a host they are a second output bus ("Mic Direct"), off until the host enables it.
-    // In the standalone app they go to further outputs of the audio device, chosen here.
+    // Standalone Mic Direct Outs: the four raw input channels, delayed to line up with the decoded
+    // output, on further outputs of the audio device. Not in the plug-in: a DAW already records
+    // the mic tracks feeding SF2.
 
     static constexpr int directOutsOff = -1;
     static constexpr int directOutsAfterMain = 0;
@@ -100,14 +100,11 @@ public:
     /** First of SF2's outputs the direct outs land on for a setting, from 0, or -1 when off. */
     int getStandaloneDirectOutsFirst (int setting) const;
 
-    /** True if the host has the Mic Direct bus switched on (plug-in only). */
-    bool isDirectBusEnabled() const;
-
 private:
     static constexpr int stateVersion = 2;
 
     void configureEngineForLayout();
-    void processStandalone (juce::AudioBuffer<float>&, int numIn, int numOut, const sf2::EngineParams&) noexcept;
+    void processStandalone (juce::AudioBuffer<float>&, int numIn, int numOut, const sf2::EngineParams&, int latency) noexcept;
     void timerCallback() override;
     sf2::EngineParams readParams() const noexcept;
 
@@ -121,7 +118,7 @@ private:
     juce::AudioBuffer<float> standaloneScratch;
     std::atomic<int> standaloneDirectOuts { directOutsOff };
 
-    sf2::DirectOuts directOuts;
+    sf2::DirectOuts directOuts;      // standalone only
 
     std::atomic<float>* inputFormat = nullptr;
     std::atomic<float>* micModel = nullptr;
