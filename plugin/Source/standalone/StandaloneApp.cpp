@@ -193,6 +193,9 @@ public:
                 m.addSubMenu ("Output Device", deviceMenu (false, setup.outputDeviceName));
                 m.addSeparator();
             }
+            if (auto* p = sf2Processor())
+                m.addSubMenu ("Mic Direct Outs", directOutsMenu (*p, dm));
+            m.addSeparator();
             m.addCommandItem (&commands, command::muteInput);
             m.addSeparator();
             m.addCommandItem (&commands, command::audioSettings);
@@ -205,6 +208,51 @@ public:
     }
 
     void menuItemSelected (int, int) override {}
+
+    /** Where the four raw mic channels go, on the device's own output numbers. */
+    static juce::PopupMenu directOutsMenu (SF2AudioProcessor& p, juce::AudioDeviceManager& dm)
+    {
+        constexpr int four = sf2::DirectOuts::numChannels;
+        int firstDeviceOut = 0;
+        if (auto* device = dm.getCurrentAudioDevice())
+            firstDeviceOut = juce::jmax (0, device->getActiveOutputChannels().findNextSetBit (0));
+
+        const int outs = p.getTotalNumOutputChannels();       // outputs SF2 has open on the device
+        const int mainSpan = juce::jmin (p.getStandaloneMainSpan(), outs);
+        const int current = p.getStandaloneDirectOuts();
+
+        auto range = [firstDeviceOut] (int first)
+        {
+            return "Out " + juce::String (firstDeviceOut + first + 1) + "-" + juce::String (firstDeviceOut + first + four);
+        };
+
+        juce::PopupMenu sub;
+        sub.addItem ("Off", true, current == SF2AudioProcessor::directOutsOff,
+                     [&p] { p.setStandaloneDirectOuts (SF2AudioProcessor::directOutsOff); });
+
+        const int after = p.getStandaloneMainSpan();
+        const bool afterFits = after + four <= outs;
+        sub.addItem ("After the Main Output (" + range (after) + ")"
+                         + (afterFits ? juce::String() : "  (needs " + juce::String (after + four) + " outputs)"),
+                     true, current == SF2AudioProcessor::directOutsAfterMain,
+                     [&p] { p.setStandaloneDirectOuts (SF2AudioProcessor::directOutsAfterMain); });
+
+        if (outs > four)
+        {
+            sub.addSeparator();
+            sub.addSectionHeader ("Fixed outputs");
+            for (int first = 1; first + four <= outs; ++first)
+            {
+                const bool overlaps = first < mainSpan;
+                sub.addItem (range (first) + (overlaps ? "  (overlaps the main output)" : ""), ! overlaps, current == first,
+                             [&p, first] { p.setStandaloneDirectOuts (first); });
+            }
+        }
+
+        sub.addSeparator();
+        sub.addItem ("The four mic inputs, untouched and delayed to line up with the main output", false, false, nullptr);
+        return sub;
+    }
 
     //==============================================================================
     juce::ApplicationCommandTarget* getNextCommandTarget() override { return nullptr; }
