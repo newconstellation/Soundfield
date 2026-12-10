@@ -30,6 +30,11 @@ inline constexpr const char* abSpacing         = "abSpacing";
 // Added in v1.2 (version hint 3).
 inline constexpr const char* liveMode          = "liveMode";
 
+// Added in v1.4 (version hint 4): optional output true-peak limiter, off by default.
+inline constexpr const char* limiterOn         = "limiterOn";
+inline constexpr const char* limiterCeiling    = "limiterCeiling";
+inline constexpr const char* limiterRelease    = "limiterRelease";
+
 /** Per-capsule trim and polarity, capsules 1 to 4: "capsuleTrim1", "capsuleInvert1", ... */
 juce::String capsuleTrim (int capsule);
 juce::String capsuleInvert (int capsule);

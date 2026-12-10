@@ -84,6 +84,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     // v1.2
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { liveMode, 3 }, "Live mode (low latency)", false));
 
+    // v1.4
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { limiterOn, 4 }, "Limiter", false));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { limiterCeiling, 4 }, "Limiter ceiling",
+                    NormalisableRange<float> (-12.0f, 0.0f, 0.1f), -1.0f,
+                    AudioParameterFloatAttributes().withLabel ("dBTP")));
+    {
+        NormalisableRange<float> release (10.0f, 1000.0f, 1.0f);
+        release.setSkewForCentre (100.0f);
+        layout.add (std::make_unique<AudioParameterFloat> (ParameterID { limiterRelease, 4 }, "Limiter release",
+                        release, 100.0f, AudioParameterFloatAttributes().withLabel ("ms")));
+    }
+
     return layout;
 }
 

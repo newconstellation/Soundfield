@@ -114,6 +114,9 @@ private:
     std::atomic<float>* stereoType = nullptr;
     std::atomic<float>* abSpacing = nullptr;
     std::atomic<float>* liveMode = nullptr;
+    std::atomic<float>* limiterOn = nullptr;
+    std::atomic<float>* limiterCeiling = nullptr;
+    std::atomic<float>* limiterRelease = nullptr;
     std::array<std::atomic<float>*, 4> capsuleTrim {};
     std::array<std::atomic<float>*, 4> capsuleInvert {};
 
