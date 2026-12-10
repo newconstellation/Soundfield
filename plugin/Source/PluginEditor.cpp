@@ -436,6 +436,7 @@ void SoundFieldView::mouseDoubleClick (const juce::MouseEvent& e)
 SF2AudioProcessorEditor::SF2AudioProcessorEditor (SF2AudioProcessor& proc)
     : AudioProcessorEditor (proc), processor (proc), apvts (proc.apvts),
       mode (*proc.apvts.getParameter (p::liveMode)),
+      presetBar (proc.presets),
       inputFormat (apvts, p::inputFormat, "Format"),
       micModel (apvts, p::micModel, "Microphone"),
       orientation (apvts, p::orientation, "Mounting"),
@@ -469,7 +470,7 @@ SF2AudioProcessorEditor::SF2AudioProcessorEditor (SF2AudioProcessor& proc)
     limiterCeiling.dial.setTooltip ("Highest true peak the output may reach, in dBTP. -1 dBTP suits most delivery specs.");
     limiterRelease.dial.setTooltip ("How quickly the limiter lets go after a peak.");
 
-    for (auto* c : std::initializer_list<juce::Component*> { &mode, &inputFormat, &micModel, &orientation, &spacingCorrection,
+    for (auto* c : std::initializer_list<juce::Component*> { &mode, &presetBar, &inputFormat, &micModel, &orientation, &spacingCorrection,
                                                             &windHighPass, &field, &orientationControl, &yaw, &pitch, &roll, &stereoType, &pattern,
                                                             &stereoAngle, &abSpacing, &gain, &lfeCutoff, &shotgunFocus, &shotgun,
                                                             &bFormatOut, &loadSofa, &headModel,
@@ -560,14 +561,11 @@ void SF2AudioProcessorEditor::paint (juce::Graphics& g)
         g.drawRoundedRectangle (area.toFloat().reduced (0.5f), space::radius, 1.0f);
     }
 
-    // Header: name, then latency on the right.
+    // Header: name, presets and A/B, the mode switch, then latency on the right.
     auto header = panels.header;
     g.setColour (colour::text);
     g.setFont (sf2ui::uiFont (26.0f, true));
     g.drawText ("SF2", header.removeFromLeft (60), juce::Justification::centredLeft);
-    g.setColour (colour::dim);
-    g.setFont (sf2ui::uiFont (12.0f));
-    g.drawText ("Ambisonic microphone processor", header.removeFromLeft (220).translated (0, 2), juce::Justification::centredLeft);
 
     auto right = header.removeFromRight (250);
     g.setColour (colour::faint);
@@ -682,7 +680,14 @@ void SF2AudioProcessorEditor::resized()
 {
     const auto panels = panelsFor (getLocalBounds());
 
-    mode.setBounds (panels.header.withSizeKeepingCentre (176, 32));
+    {
+        auto header = panels.header;
+        header.removeFromRight (250 + space::large);    // latency and version, drawn by paint()
+        mode.setBounds (header.removeFromRight (176).withSizeKeepingCentre (176, 32));
+        header.removeFromRight (space::large);
+        header.removeFromLeft (60 + space::medium);      // "SF2"
+        presetBar.setBounds (header.removeFromLeft (juce::jmin (header.getWidth(), sf2ui::PresetBar::preferredWidth)));
+    }
 
     // Input, top to bottom in signal order.
     {
@@ -873,6 +878,8 @@ void SF2AudioProcessorEditor::timerCallback()
         map.assign (static_cast<std::size_t> (mapW * mapH), 0.0f);
     field.setMap (map, mapW, mapH);
     orientationControl.refresh();
+    if (tick % 6 == 0)
+        presetBar.refresh();
 
     for (std::size_t c = 0; c < 4; ++c)
         capsules[c].meter.setPeak (meters.inputPeak[c].exchange (0.0f, std::memory_order_relaxed));

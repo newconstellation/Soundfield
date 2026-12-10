@@ -32,6 +32,7 @@ MAC_KEYCODES = {
     "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11,
     "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21,
     "6": 22, "5": 23, "7": 26, "8": 28, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46,
+    "9": 25, "0": 29,
 }
 
 SHIFT, CTRL, OPT, CMD = 1, 2, 4, 8
@@ -99,13 +100,32 @@ PAGES = [
             ("Pattern", "Hyper-cardioid", ("5", CTRL_OPT_CMD)),
             ("Pattern", "Figure-8",      ("6", CTRL_OPT_CMD)),
             ("Input",   "Mute",          ("m", CMD | SHIFT)),
-            ("Page",    "Back", "previous"),
+            ("Page",    "A/B", "next"),
         ],
         DIALS: [
             ("Tumble",          "roll",          "Press: 0",           ("z", CTRL_OPT), ("x", CTRL_OPT), ("c", CTRL_OPT)),
             ("Output gain",     "0.5 dB steps",  "Press: 0 dB",        ("v", CTRL_OPT), ("b", CTRL_OPT), ("n", CTRL_OPT)),
             ("HPF",             "5 Hz steps",    "Press: off",         ("u", CTRL_OPT), ("i", CTRL_OPT), ("o", CTRL_OPT)),
             ("Limiter ceiling", "0.5 dB steps",  "Press: limiter on/off", ("l", CTRL_OPT), ("p", CTRL_OPT), ("7", CTRL_OPT)),
+        ],
+    },
+    {
+        "name": "SF2 A/B",
+        KEYS: [
+            ("Compare", "Switch A/B",    ("m", CTRL_OPT)),
+            ("Compare", "A",             ("a", CTRL_OPT_CMD)),
+            ("Compare", "B",             ("b", CTRL_OPT_CMD)),
+            ("Compare", "Copy to other", ("c", CTRL_OPT_CMD)),
+            ("Preset",  "Previous",      ("9", CTRL_OPT)),
+            ("Preset",  "Next",          ("0", CTRL_OPT)),
+            ("Preset",  "Save",          ("s", CMD)),
+            ("Page",    "Back", "previous"),
+        ],
+        DIALS: [
+            ("Presets",       "prev / next",    "Press: switch A/B", ("9", CTRL_OPT), ("0", CTRL_OPT), ("m", CTRL_OPT)),
+            ("Output gain",   "0.5 dB steps",   "Press: 0 dB",       ("v", CTRL_OPT), ("b", CTRL_OPT), ("n", CTRL_OPT)),
+            ("Polar pattern", "omni / fig-8",   "Press: next named", ("r", CTRL_OPT), ("t", CTRL_OPT), ("y", CTRL_OPT)),
+            ("Stereo angle",  "narrow / wide",  "Press: 90°",        ("f", CTRL_OPT), ("g", CTRL_OPT), ("h", CTRL_OPT)),
         ],
     },
 ]
@@ -122,7 +142,7 @@ ACCENT = (242, 165, 65)
 
 GROUP_COLOURS = {
     "Mounting": (79, 178, 134), "Mode": ACCENT, "Input": (110, 160, 230), "Output": (232, 197, 71),
-    "Pattern": ACCENT, "Page": DIM,
+    "Pattern": ACCENT, "Page": DIM, "Compare": (79, 178, 134), "Preset": (110, 160, 230),
 }
 
 FONT_DIRS = [Path("/usr/share/fonts/opentype/inter"), Path("/Library/Fonts"), Path.home() / "Library/Fonts"]
@@ -298,7 +318,7 @@ def build(out_path: Path) -> None:
 
 
 def contact_sheet(out_path: Path) -> None:
-    """A picture of both pages, for the docs."""
+    """A picture of every page, for the docs."""
     pad, k, sw = 24, 144, 200
     width = pad * 2 + 4 * k + 3 * pad
     height = (pad + 2 * k + pad + 100 + pad) * len(PAGES) + pad

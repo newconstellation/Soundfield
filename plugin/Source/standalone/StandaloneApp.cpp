@@ -15,6 +15,7 @@
 #include "MicPermission.h"
 #include "../Look.h"
 #include "../PluginProcessor.h"
+#include "../PresetBar.h"
 
 namespace sf2app
 {
@@ -28,11 +29,10 @@ namespace command
         openPreset,
         savePreset,
         resetToDefault,
-        muteInput
+        muteInput,
+        savePresetAs
     };
 }
-
-constexpr auto presetSuffix = ".sf2preset";
 
 //==============================================================================
 /** The plug-in's editor with the device strip under it. */
@@ -157,15 +157,16 @@ public:
     }
 
     //==============================================================================
-    juce::StringArray getMenuBarNames() override { return { "File", "Audio", "Control" }; }
+    juce::StringArray getMenuBarNames() override { return { "File", "Presets", "Audio", "Control" }; }
 
-    juce::PopupMenu getMenuForIndex (int index, const juce::String&) override
+    juce::PopupMenu getMenuForIndex (int, const juce::String& menuName) override
     {
         juce::PopupMenu m;
-        if (index == 0)
+        if (menuName == "File")
         {
-            m.addCommandItem (&commands, command::openPreset);
             m.addCommandItem (&commands, command::savePreset);
+            m.addCommandItem (&commands, command::savePresetAs);
+            m.addCommandItem (&commands, command::openPreset);
             m.addSeparator();
             m.addCommandItem (&commands, command::resetToDefault);
            #if ! JUCE_MAC
@@ -173,7 +174,12 @@ public:
             m.addCommandItem (&commands, juce::StandardApplicationCommandIDs::quit);
            #endif
         }
-        else if (index == 1)
+        else if (menuName == "Presets")
+        {
+            if (auto* p = sf2Processor())
+                m = sf2ui::buildPresetMenu (p->presets, this, presetChooser);
+        }
+        else if (menuName == "Audio")
         {
             auto& dm = holder->deviceManager;
             const auto setup = dm.getAudioDeviceSetup();
@@ -197,7 +203,7 @@ public:
             m.addSeparator();
             m.addCommandItem (&commands, command::audioSettings);
         }
-        else if (index == 2)
+        else if (menuName == "Control")
         {
             m = control::buildMenu (commands);
         }
@@ -212,7 +218,7 @@ public:
     void getAllCommands (juce::Array<juce::CommandID>& ids) override
     {
         ids.addArray ({ command::about, command::audioSettings, command::openPreset, command::savePreset,
-                        command::resetToDefault, command::muteInput });
+                        command::savePresetAs, command::resetToDefault, command::muteInput });
         ids.addArray (control::allCommands());
     }
 
@@ -239,12 +245,19 @@ public:
                #endif
                 break;
             case command::openPreset:
-                info.setInfo ("Open Preset...", "Load settings saved from SF2", "File", 0);
+                info.setInfo ("Open Preset File...", "Load an SF2 preset file from anywhere", "File", 0);
                 info.addDefaultKeypress ('o', ModifierKeys::commandModifier);
+                info.setActive (sf2Processor() != nullptr);
                 break;
             case command::savePreset:
-                info.setInfo ("Save Preset As...", "Save SF2's current settings to a file", "File", 0);
+                info.setInfo ("Save Preset", "Save over the current preset, or as a new one", "File", 0);
                 info.addDefaultKeypress ('s', ModifierKeys::commandModifier);
+                info.setActive (sf2Processor() != nullptr);
+                break;
+            case command::savePresetAs:
+                info.setInfo ("Save Preset As...", "Save the current settings as a new preset", "File", 0);
+                info.addDefaultKeypress ('s', ModifierKeys::commandModifier | ModifierKeys::shiftModifier);
+                info.setActive (sf2Processor() != nullptr);
                 break;
             case command::resetToDefault:
                 info.setInfo ("Reset to Default Settings", "Put every control back to its default", "File", 0);
@@ -265,7 +278,7 @@ public:
         {
             auto* p = sf2Processor();
             const bool done = p != nullptr && control::perform (info.commandID, *p);
-            commands.commandStatusChanged();   // ticks for Live mode and the limiter
+            commands.commandStatusChanged();   // ticks for Live mode, the limiter and A/B
             return done;
         }
 
@@ -273,8 +286,18 @@ public:
         {
             case command::about:          showAbout(); return true;
             case command::audioSettings:  showAudioSettings (holder->deviceManager, look); return true;
-            case command::openPreset:     holder->askUserToLoadState (presetSuffix); return true;
-            case command::savePreset:     holder->askUserToSaveState (presetSuffix); return true;
+            case command::openPreset:
+            case command::savePreset:
+            case command::savePresetAs:
+            {
+                auto* p = sf2Processor();
+                if (p == nullptr)
+                    return false;
+                if (info.commandID == command::openPreset)  sf2ui::askToImportPreset (p->presets, presetChooser);
+                if (info.commandID == command::savePreset)  sf2ui::savePreset (p->presets, this);
+                if (info.commandID == command::savePresetAs) sf2ui::askToSavePresetAs (p->presets, this);
+                return true;
+            }
             case command::resetToDefault: resetToDefault(); return true;
             case command::muteInput:
             {
@@ -327,6 +350,7 @@ private:
     std::unique_ptr<juce::StandalonePluginHolder> holder;
     juce::PropertySet& settings;
     juce::PopupMenu appleMenu;
+    std::unique_ptr<juce::FileChooser> presetChooser;
 };
 
 //==============================================================================

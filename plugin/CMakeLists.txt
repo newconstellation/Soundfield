@@ -76,7 +76,9 @@ target_sources(SF2 PRIVATE
     Source/PluginEditor.cpp
     Source/OrientationView.cpp
     Source/PluginProcessor.cpp
-    Source/Parameters.cpp)
+    Source/Parameters.cpp
+    Source/Presets.cpp
+    Source/PresetBar.cpp)
 
 target_compile_definitions(SF2 PUBLIC
     JUCE_WEB_BROWSER=0
@@ -107,4 +109,14 @@ if(SF2_BUILD_DEVTOOLS)
     target_sources(SF2Screenshot PRIVATE ${CMAKE_SOURCE_DIR}/tools/Screenshot.cpp)
     target_compile_definitions(SF2Screenshot PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
     target_link_libraries(SF2Screenshot PRIVATE SF2 sf2dsp juce::juce_audio_utils juce::juce_recommended_config_flags)
+endif()
+
+# Plug-in level tests (presets, A/B, click-free switching), run by ctest with the DSP tests.
+if(SF2_BUILD_TESTS AND TARGET GTest::gtest)
+    include(GoogleTest)
+    juce_add_console_app(SF2PluginTests PRODUCT_NAME "SF2PluginTests")
+    target_sources(SF2PluginTests PRIVATE ${CMAKE_SOURCE_DIR}/tests/PluginTests.cpp)
+    target_compile_definitions(SF2PluginTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(SF2PluginTests PRIVATE SF2 sf2dsp GTest::gtest_main juce::juce_audio_utils juce::juce_recommended_config_flags)
+    gtest_discover_tests(SF2PluginTests DISCOVERY_TIMEOUT 60)
 endif()

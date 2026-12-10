@@ -79,7 +79,8 @@ SF2AudioProcessor::SF2AudioProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput ("Mic In", juce::AudioChannelSet::ambisonic (1), true)
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
-      apvts (*this, nullptr, "PARAMS", sf2::params::createLayout())
+      apvts (*this, nullptr, "PARAMS", sf2::params::createLayout()),
+      presets (apvts, [this] { beginParameterJump(); })
 {
     namespace p = sf2::params;
     inputFormat = apvts.getRawParameterValue (p::inputFormat);
@@ -216,7 +217,10 @@ void SF2AudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
         standaloneScratch.setSize (sf2::Engine::maxOutputs, juce::jmax (1, samplesPerBlock));
     prepared = true;
     engine.setShotgunEnabled (shotgunOn->load() > 0.5f);
-    const int latency = engine.getLatencySamples (readParams());
+    lastParams = readParams();
+    lastShotgun = shotgunOn->load() > 0.5f;
+    jump = Jump::none;
+    const int latency = engine.getLatencySamples (lastParams);
     wantedLatency.store (latency);
     setLatencySamples (latency);
 }
@@ -224,6 +228,7 @@ void SF2AudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 void SF2AudioProcessor::reset()
 {
     engine.reset();
+    jump = Jump::none;
 }
 
 sf2::EngineParams SF2AudioProcessor::readParams() const noexcept
@@ -268,45 +273,148 @@ void SF2AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             engine.setOutputLayout (wanted);
     }
 
-    // Shotgun, spacing correction, Live mode, the limiter and the stereo type change the latency; the engine handles the
-    // switch in real time and the timer reports the new latency to the host.
-    engine.setShotgunEnabled (shotgunOn->load() > 0.5f);
+    // Read the parameters before the jump flag: the message thread raises the flag before it
+    // changes them, so any block that sees a new value also sees the flag.
     const auto params = readParams();
-    wantedLatency.store (engine.getLatencySamples (params), std::memory_order_relaxed);
+    const bool shotgun = shotgunOn->load() > 0.5f;
 
+    if (jumpRequested.exchange (false, std::memory_order_acq_rel))
+    {
+        switch (jump)
+        {
+            case Jump::none:      // fade out on the settings heard so far
+                jump = Jump::fadeOut;
+                jumpPos = 0;
+                heldParams = lastParams;
+                heldShotgun = lastShotgun;
+                break;
+            case Jump::fadeIn:    // fade back out from where the fade-in had got to
+                jump = Jump::fadeOut;
+                jumpPos = jumpLength - jumpPos;
+                heldParams = lastParams;
+                heldShotgun = lastShotgun;
+                break;
+            case Jump::hold:      // already silent: start the pause again for the newest settings
+                engine.setShotgunEnabled (shotgun);
+                engine.reset();
+                jumpPos = 0;
+                jumpLength = engine.getLatencySamples (params) + 1;
+                break;
+            case Jump::fadeOut:   // keep fading out on the old settings
+                break;
+        }
+        if (jump == Jump::fadeOut)
+            jumpLength = fadeSamples();
+    }
+
+    const int total = buffer.getNumSamples();
+    for (int pos = 0; pos < total;)
+    {
+        int len = total - pos;
+        if (jump != Jump::none)
+            len = juce::jmin (len, jumpLength - jumpPos);
+
+        const bool old = jump == Jump::fadeOut;
+        const auto& p = old ? heldParams : params;
+        // Shotgun, spacing correction, Live mode, the limiter and the stereo type change the latency;
+        // the engine handles the switch in real time and the timer reports the new latency to the host.
+        engine.setShotgunEnabled (old ? heldShotgun : shotgun);
+        if (len > 0)
+            render (buffer, pos, len, p);
+        lastParams = p;
+        lastShotgun = old ? heldShotgun : shotgun;
+
+        if (jump != Jump::none && len > 0)
+        {
+            // Raised-cosine fades; silence while holding.
+            const double inv = 1.0 / jumpLength;
+            for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+            {
+                float* d = buffer.getWritePointer (ch, pos);
+                for (int i = 0; i < len; ++i)
+                {
+                    const double t = (jumpPos + i + 1) * inv;
+                    const double g = jump == Jump::hold ? 0.0
+                                   : 0.5 - 0.5 * std::cos (juce::MathConstants<double>::pi * (jump == Jump::fadeIn ? t : 1.0 - t));
+                    d[i] *= static_cast<float> (g);
+                }
+            }
+        }
+
+        pos += len;
+        if (jump == Jump::none)
+            continue;
+        jumpPos += len;
+        if (jumpPos < jumpLength)
+            continue;
+
+        jumpPos = 0;
+        if (jump == Jump::fadeOut)
+        {
+            // Silent now: change over and clear what the old settings left in the filters. Stay
+            // silent for the new settings' latency, so their first audio arrives inside the fade-in.
+            engine.setShotgunEnabled (shotgun);
+            engine.reset();
+            jump = Jump::hold;
+            jumpLength = engine.getLatencySamples (params) + 1;
+        }
+        else if (jump == Jump::hold)
+        {
+            jump = Jump::fadeIn;
+            jumpLength = fadeSamples();
+        }
+        else
+        {
+            jump = Jump::none;
+        }
+    }
+
+    wantedLatency.store (engine.getLatencySamples (params), std::memory_order_relaxed);
+}
+
+void SF2AudioProcessor::render (juce::AudioBuffer<float>& buffer, int start, int length,
+                                const sf2::EngineParams& params) noexcept
+{
     const int numIn  = getTotalNumInputChannels();
     const int numOut = getTotalNumOutputChannels();
     const int channels = buffer.getNumChannels();
 
     if (isStandalone())
     {
-        processStandalone (buffer, juce::jmin (numIn, channels), juce::jmin (numOut, channels), params);
+        processStandalone (buffer, start, length, juce::jmin (numIn, channels), juce::jmin (numOut, channels), params);
         return;
     }
 
-    engine.process (buffer.getArrayOfReadPointers(), juce::jmin (numIn, channels),
-                    buffer.getArrayOfWritePointers(), juce::jmin (numOut, channels),
-                    buffer.getNumSamples(), params);
+    constexpr int maxChannels = 32;
+    std::array<const float*, maxChannels> ins {};
+    std::array<float*, maxChannels> outs {};
+    const int usedIn  = juce::jmin (numIn, channels, maxChannels);
+    const int usedOut = juce::jmin (numOut, channels, maxChannels);
+    for (int c = 0; c < usedIn; ++c)
+        ins[static_cast<std::size_t> (c)] = buffer.getReadPointer (c, start);
+    for (int c = 0; c < usedOut; ++c)
+        outs[static_cast<std::size_t> (c)] = buffer.getWritePointer (c, start);
+
+    engine.process (ins.data(), usedIn, outs.data(), usedOut, length, params);
 
     for (int ch = numOut; ch < channels; ++ch)
-        buffer.clear (ch, 0, buffer.getNumSamples());
+        buffer.clear (ch, start, length);
 }
 
-void SF2AudioProcessor::processStandalone (juce::AudioBuffer<float>& buffer, int numIn, int numOut,
+void SF2AudioProcessor::processStandalone (juce::AudioBuffer<float>& buffer, int begin, int length, int numIn, int numOut,
                                            const sf2::EngineParams& params) noexcept
 {
     // Decode to the chosen layout, then copy it to the device's outputs: mono goes to every
     // output, other layouts channel by channel (a layout wider than the device loses its extra channels).
     const int formatChannels = juce::jmin (standaloneLayout.size(), standaloneScratch.getNumChannels());
-    const int total = buffer.getNumSamples();
     const int chunk = juce::jmax (1, standaloneScratch.getNumSamples());
 
     std::array<const float*, 4> ins {};
     std::array<float*, sf2::Engine::maxOutputs> outs {};
 
-    for (int start = 0; start < total; start += chunk)
+    for (int start = begin; start < begin + length; start += chunk)
     {
-        const int len = juce::jmin (chunk, total - start);
+        const int len = juce::jmin (chunk, begin + length - start);
         for (int c = 0; c < numIn && c < 4; ++c)
             ins[static_cast<std::size_t> (c)] = buffer.getReadPointer (c, start);
         for (int c = 0; c < formatChannels; ++c)
@@ -433,6 +541,8 @@ void SF2AudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     state.setProperty ("sofaFile", sofaFile.getFullPathName(), nullptr);
     if (isStandalone())
         state.setProperty ("standaloneOutput", getStandaloneOutput(), nullptr);
+    state.removeChild (state.getChildWithName ("AB"), nullptr);
+    presets.writeState (state);
     if (auto xml = state.createXml())
         copyXmlToBinary (*xml, destData);
 }
@@ -449,9 +559,19 @@ void SF2AudioProcessor::setStateInformation (const void* data, int sizeInBytes)
     state.removeProperty ("sofaFile", nullptr);
     const int savedOutput = state.getProperty ("standaloneOutput", -1);
     state.removeProperty ("standaloneOutput", nullptr);
+    const auto ab = state.getChildWithName ("AB").createCopy();
+    state.removeChild (state.getChildWithName ("AB"), nullptr);
     apvts.replaceState (state);
     if (savedOutput >= 0)
         setStandaloneOutput (savedOutput);
+
+    // A/B slots and preset names (v1.5); older states start with B as a copy of A.
+    {
+        juce::ValueTree holder ("STATE");
+        if (ab.isValid())
+            holder.appendChild (ab, nullptr);
+        presets.readState (holder);
+    }
 
     if (path.isEmpty() || ! juce::File::isAbsolutePath (path))
     {

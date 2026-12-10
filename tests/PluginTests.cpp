@@ -1,0 +1,361 @@
+// Plug-in level tests: presets, A/B compare and their click-free switching.
+
+#include "../plugin/Source/Parameters.h"
+#include "../plugin/Source/PluginProcessor.h"
+#include "../plugin/Source/Presets.h"
+
+#include <gtest/gtest.h>
+#include <juce_events/juce_events.h>
+
+#include <cmath>
+#include <memory>
+
+namespace
+{
+namespace p = sf2::params;
+
+class JuceEnvironment final : public ::testing::Environment
+{
+public:
+    void SetUp() override    { juce::MessageManager::getInstance(); }
+    void TearDown() override { juce::MessageManager::deleteInstance(); juce::DeletedAtShutdown::deleteAll(); }
+};
+
+const auto* const juceEnvironment = ::testing::AddGlobalTestEnvironment (new JuceEnvironment());
+
+std::unique_ptr<SF2AudioProcessor> makeProcessor()
+{
+    return std::unique_ptr<SF2AudioProcessor> (dynamic_cast<SF2AudioProcessor*> (createPluginFilter()));
+}
+
+float get (SF2AudioProcessor& proc, const juce::String& id)
+{
+    auto* param = proc.apvts.getParameter (id);
+    return param->convertFrom0to1 (param->getValue());
+}
+
+void set (SF2AudioProcessor& proc, const juce::String& id, float value)
+{
+    auto* param = proc.apvts.getParameter (id);
+    param->setValueNotifyingHost (param->convertTo0to1 (value));
+}
+
+juce::MemoryBlock stateOf (SF2AudioProcessor& proc)
+{
+    juce::MemoryBlock block;
+    proc.getStateInformation (block);
+    return block;
+}
+
+/** A preset file in the user folder, deleted afterwards. */
+struct TempPreset
+{
+    explicit TempPreset (const juce::String& n) : name (n) {}
+    ~TempPreset() { file().deleteFile(); }
+    juce::File file() const { return sf2::presets::Manager::getUserFolder().getChildFile (name + sf2::presets::fileSuffix); }
+    juce::String name;
+};
+} // namespace
+
+//==============================================================================
+TEST (Presets, SoundAndSetupListsCoverDifferentParameters)
+{
+    const auto& sound = sf2::presets::soundParameterIds();
+    const auto& setup = sf2::presets::setupParameterIds();
+    auto proc = makeProcessor();
+    for (const auto& id : sound)
+    {
+        EXPECT_NE (proc->apvts.getParameter (id), nullptr) << id;
+        EXPECT_FALSE (setup.contains (id)) << id;
+    }
+    for (const auto& id : setup)
+        EXPECT_NE (proc->apvts.getParameter (id), nullptr) << id;
+    EXPECT_FALSE (sound.contains (p::liveMode));
+    EXPECT_FALSE (sound.contains (p::bFormatOut));
+}
+
+TEST (Presets, FactoryPresetSetsSoundAndKeepsSetup)
+{
+    auto proc = makeProcessor();
+    set (*proc, p::micModel, 2.0f);
+    set (*proc, p::gain, 6.0f);
+
+    const auto& entries = proc->presets.refresh();
+    const auto it = std::find_if (entries.begin(), entries.end(), [] (const auto& e) { return e.name == "ORTF"; });
+    ASSERT_NE (it, entries.end());
+    ASSERT_TRUE (proc->presets.load (*it));
+
+    EXPECT_EQ (juce::roundToInt (get (*proc, p::stereoType)), 2);
+    EXPECT_NEAR (get (*proc, p::gain), 0.0f, 1.0e-4f);           // back to the default
+    EXPECT_EQ (juce::roundToInt (get (*proc, p::micModel)), 2);  // setup untouched
+    EXPECT_EQ (proc->presets.getCurrentName(), "ORTF");
+    EXPECT_FALSE (proc->presets.isModified());
+
+    set (*proc, p::stereoAngle, 120.0f);
+    EXPECT_TRUE (proc->presets.isModified());
+}
+
+TEST (Presets, SaveAndLoadRoundTrip)
+{
+    TempPreset temp ("SF2 test preset " + juce::String (juce::Random::getSystemRandom().nextInt (1000000)));
+    auto proc = makeProcessor();
+    set (*proc, p::yaw, 42.0f);
+    set (*proc, p::pattern, 0.75f);
+    set (*proc, p::limiterOn, 1.0f);
+    set (*proc, p::orientation, 1.0f);
+    set (*proc, p::capsuleTrim (3), 1.5f);
+
+    juce::String error;
+    ASSERT_TRUE (proc->presets.saveAs (temp.name, error)) << error;
+    ASSERT_TRUE (temp.file().existsAsFile());
+    EXPECT_TRUE (proc->presets.isCurrentUserPreset());
+
+    // Elsewhere, with different settings: sound loads, setup only when asked.
+    auto other = makeProcessor();
+    set (*other, p::yaw, -10.0f);
+    ASSERT_TRUE (other->presets.loadFile (temp.file(), error)) << error;
+    EXPECT_NEAR (get (*other, p::yaw), 42.0f, 0.05f);
+    EXPECT_NEAR (get (*other, p::pattern), 0.75f, 1.0e-4f);
+    EXPECT_GT (get (*other, p::limiterOn), 0.5f);
+    EXPECT_EQ (juce::roundToInt (get (*other, p::orientation)), 0);
+    EXPECT_NEAR (get (*other, p::capsuleTrim (3)), 0.0f, 1.0e-4f);
+    EXPECT_EQ (other->presets.getCurrentName(), temp.name);
+    EXPECT_FALSE (other->presets.isModified());
+
+    other->presets.setLoadsSetup (true);
+    ASSERT_TRUE (other->presets.loadFile (temp.file(), error)) << error;
+    EXPECT_EQ (juce::roundToInt (get (*other, p::orientation)), 1);
+    EXPECT_NEAR (get (*other, p::capsuleTrim (3)), 1.5f, 0.01f);
+}
+
+TEST (Presets, LoadsStateFilesFromVersion14)
+{
+    // v1.4's File > Save Preset As... wrote the whole plug-in state with the same suffix.
+    TempPreset temp ("SF2 legacy " + juce::String (juce::Random::getSystemRandom().nextInt (1000000)));
+    auto proc = makeProcessor();
+    set (*proc, p::stereoAngle, 133.0f);
+    stateOf (*proc);
+    juce::MemoryBlock block;
+    proc->getStateInformation (block);
+    ASSERT_TRUE (temp.file().replaceWithData (block.getData(), block.getSize()));
+
+    auto other = makeProcessor();
+    juce::String error;
+    ASSERT_TRUE (other->presets.loadFile (temp.file(), error)) << error;
+    EXPECT_NEAR (get (*other, p::stereoAngle), 133.0f, 0.05f);
+}
+
+TEST (Presets, RejectsOtherFiles)
+{
+    auto file = juce::File::createTempFile (".sf2preset");
+    file.replaceWithText ("not a preset");
+    auto proc = makeProcessor();
+    juce::String error;
+    EXPECT_FALSE (proc->presets.loadFile (file, error));
+    EXPECT_TRUE (error.isNotEmpty());
+    file.deleteFile();
+}
+
+TEST (Presets, StepWrapsThroughTheList)
+{
+    auto proc = makeProcessor();
+    const auto& entries = proc->presets.refresh();
+    ASSERT_GT (entries.size(), 2u);
+    proc->presets.step (-1);   // from Default (first) back to the last entry
+    EXPECT_EQ (proc->presets.getCurrentName(), entries.back().name);
+    proc->presets.step (1);
+    EXPECT_EQ (proc->presets.getCurrentName(), entries.front().name);
+    proc->presets.step (1);
+    EXPECT_EQ (proc->presets.getCurrentName(), entries[1].name);
+}
+
+//==============================================================================
+TEST (ABCompare, SlotsHoldTheirOwnSettings)
+{
+    auto proc = makeProcessor();
+    auto& ab = proc->presets;
+    set (*proc, p::yaw, 30.0f);
+    set (*proc, p::micModel, 3.0f);
+
+    ab.selectSlot (1);
+    // B started as the defaults; mic setup is shared, not part of a slot.
+    EXPECT_NEAR (get (*proc, p::yaw), 0.0f, 0.05f);
+    EXPECT_EQ (juce::roundToInt (get (*proc, p::micModel)), 3);
+    set (*proc, p::yaw, -45.0f);
+    set (*proc, p::stereoType, 2.0f);
+
+    ab.toggleSlot();
+    EXPECT_EQ (ab.getActiveSlot(), 0);
+    EXPECT_NEAR (get (*proc, p::yaw), 30.0f, 0.05f);
+    EXPECT_EQ (juce::roundToInt (get (*proc, p::stereoType)), 0);
+
+    ab.toggleSlot();
+    EXPECT_NEAR (get (*proc, p::yaw), -45.0f, 0.05f);
+    EXPECT_EQ (juce::roundToInt (get (*proc, p::stereoType)), 2);
+
+    ab.copyActiveToOther();
+    ab.selectSlot (0);
+    EXPECT_NEAR (get (*proc, p::yaw), -45.0f, 0.05f);
+}
+
+TEST (ABCompare, SessionsKeepBothSlots)
+{
+    auto proc = makeProcessor();
+    set (*proc, p::gain, -3.0f);
+    proc->presets.selectSlot (1);
+    set (*proc, p::gain, 4.5f);
+
+    const auto state = stateOf (*proc);
+    auto restored = makeProcessor();
+    restored->setStateInformation (state.getData(), static_cast<int> (state.getSize()));
+    EXPECT_EQ (restored->presets.getActiveSlot(), 1);
+    EXPECT_NEAR (get (*restored, p::gain), 4.5f, 0.05f);
+    restored->presets.selectSlot (0);
+    EXPECT_NEAR (get (*restored, p::gain), -3.0f, 0.05f);
+
+    // Saving again does not pile up copies of the A/B data.
+    const auto again = stateOf (*restored);
+    auto xml = juce::AudioProcessor::getXmlFromBinary (again.getData(), static_cast<int> (again.getSize()));
+    ASSERT_NE (xml, nullptr);
+    int abCount = 0;
+    for (auto* e : xml->getChildWithTagNameIterator ("AB"))
+        abCount += e != nullptr ? 1 : 0;
+    EXPECT_EQ (abCount, 1);
+}
+
+TEST (ABCompare, OldSessionsStartWithBAsACopyOfA)
+{
+    auto proc = makeProcessor();
+    set (*proc, p::stereoAngle, 110.0f);
+    auto state = stateOf (*proc);
+    auto xml = juce::AudioProcessor::getXmlFromBinary (state.getData(), static_cast<int> (state.getSize()));
+    ASSERT_NE (xml, nullptr);
+    xml->deleteAllChildElementsWithTagName ("AB");   // as saved by v1.4
+    juce::MemoryBlock old;
+    juce::AudioProcessor::copyXmlToBinary (*xml, old);
+
+    auto restored = makeProcessor();
+    restored->setStateInformation (old.getData(), static_cast<int> (old.getSize()));
+    EXPECT_NEAR (get (*restored, p::stereoAngle), 110.0f, 0.05f);
+    restored->presets.selectSlot (1);
+    EXPECT_NEAR (get (*restored, p::stereoAngle), 110.0f, 0.05f);
+}
+
+//==============================================================================
+namespace
+{
+/** Runs a 100 Hz tone into an omni A-format mic and records the left output. */
+struct ToneRig
+{
+    static constexpr double rate = 48000.0;
+    static constexpr int block = 256;
+
+    explicit ToneRig (SF2AudioProcessor& p) : proc (p)
+    {
+        proc.setRateAndBufferSizeDetails (rate, block);
+        proc.prepareToPlay (rate, block);
+    }
+
+    /** Renders seconds of audio; afterBlock (block index) can change settings between blocks. */
+    std::vector<float> run (double seconds, const std::function<void (int)>& afterBlock = {})
+    {
+        std::vector<float> out;
+        juce::AudioBuffer<float> buffer (4, block);
+        juce::MidiBuffer midi;
+        const int blocks = static_cast<int> (seconds * rate / block);
+        for (int b = 0; b < blocks; ++b)
+        {
+            for (int i = 0; i < block; ++i)
+            {
+                const auto x = static_cast<float> (0.25 * std::sin (2.0 * juce::MathConstants<double>::pi * 100.0 * (phase++) / rate));
+                for (int c = 0; c < 4; ++c)
+                    buffer.setSample (c, i, x);
+            }
+            proc.processBlock (buffer, midi);
+            out.insert (out.end(), buffer.getReadPointer (0), buffer.getReadPointer (0) + block);
+            if (afterBlock)
+                afterBlock (b);
+        }
+        return out;
+    }
+
+    SF2AudioProcessor& proc;
+    long long phase = 0;
+};
+
+float maxStep (const std::vector<float>& x, std::size_t from, std::size_t to)
+{
+    float m = 0.0f;
+    for (std::size_t i = juce::jmax<std::size_t> (from, 1); i < to && i < x.size(); ++i)
+        m = juce::jmax (m, std::abs (x[i] - x[i - 1]));
+    return m;
+}
+
+float peak (const std::vector<float>& x, std::size_t from, std::size_t to)
+{
+    float m = 0.0f;
+    for (std::size_t i = from; i < to && i < x.size(); ++i)
+        m = juce::jmax (m, std::abs (x[i]));
+    return m;
+}
+} // namespace
+
+TEST (ABCompare, SwitchingIsClickFree)
+{
+    // A: coincident pair. B: ORTF, which changes the processing path and adds 21 ms of latency;
+    // changing straight over jumps the waveform. Through A/B it must stay smooth.
+    auto run = [] (bool throughAB, float& steady, float& atSwitch, float& levelAfter)
+    {
+        auto proc = makeProcessor();
+        if (throughAB)
+        {
+            proc->presets.selectSlot (1);
+            set (*proc, p::stereoType, 2.0f);
+            proc->presets.selectSlot (0);
+        }
+        ToneRig rig (*proc);
+        constexpr int switchBlock = 100;
+        const auto out = rig.run (1.0, [&] (int b)
+        {
+            if (b != switchBlock)
+                return;
+            if (throughAB)
+                proc->presets.selectSlot (1);
+            else
+                set (*proc, p::stereoType, 2.0f);
+        });
+
+        const auto at = static_cast<std::size_t> ((switchBlock + 1) * ToneRig::block);
+        steady = juce::jmax (maxStep (out, at - 9600, at), maxStep (out, out.size() - 9600, out.size()));
+        atSwitch = maxStep (out, at, at + 4800);
+        levelAfter = peak (out, at + 4800, out.size()) / peak (out, at - 9600, at);
+    };
+
+    float steady = 0, atSwitch = 0, level = 0;
+    run (false, steady, atSwitch, level);
+    EXPECT_GT (atSwitch, 5.0f * steady) << "the plain switch should click, or this test proves nothing";
+
+    run (true, steady, atSwitch, level);
+    EXPECT_LT (atSwitch, 2.5f * steady);
+    EXPECT_GT (level, 0.5f);   // back to full level within 100 ms
+}
+
+TEST (ABCompare, GapIsShort)
+{
+    auto proc = makeProcessor();
+    ToneRig rig (*proc);
+    set (*proc, p::gain, 0.0f);
+    proc->presets.selectSlot (1);
+    set (*proc, p::gain, -6.0f);
+    proc->presets.selectSlot (0);
+    rig.run (0.5);
+
+    proc->presets.selectSlot (1);
+    const auto out = rig.run (0.1);
+    // Coincident output has no latency: 6 ms out, 6 ms in. By 15 ms the B level is there.
+    const auto from = static_cast<std::size_t> (0.015 * ToneRig::rate);
+    const float expected = peak (out, from, out.size());
+    EXPECT_GT (expected, 0.0f);
+    float firstHalf = peak (out, 0, static_cast<std::size_t> (0.012 * ToneRig::rate));
+    EXPECT_LE (firstHalf, expected * 2.1f);   // no burst while switching
+}

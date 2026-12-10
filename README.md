@@ -36,13 +36,19 @@ Window
 - Rotary controls with typed entry, double-click to reset, Shift-drag for fine control and mouse wheel. The polar-pattern dial draws the virtual mic's pickup shape as you turn it
 - Capsule and output level meters with a dB scale, peak hold and channel names; latency readout in the header
 
+Presets and A/B compare (plug-ins and app)
+- The header's preset strip: previous/next, the preset menu (12 factory presets, your own, Save, Save As, Delete, Open Preset File, Show Presets Folder) and **Save**. A star marks unsaved changes
+- A preset holds the sound settings: rotate/tilt/tumble, polar pattern, stereo angle and type, AB spacing, HPF, spacing correction, gain, LFE cutoff, shotgun and the limiter. It leaves the mic setup (format, mic model, mounting, capsule trims and polarity) and Live mode, AmbiX/FuMa and the app's output format and devices alone, so a preset works on any rig. Preset files record the mic setup too; tick **Include Mic Setup When Loading** in the preset menu to load it
+- User presets are `.sf2preset` files in `~/Library/Audio/Presets/SF2/SF2`, shared by the AU, VST3 and app. Files saved by v1.4's Save Preset As still open
+- **A / B**: two sets of settings. The controls show the lit slot; click the other to hear it. The change is click-free: a 6 ms fade out, a pause as long as the new settings' latency (none for coincident, surround and B-format; 21 ms for spaced pairs), and a 6 ms fade in. **Copy A → B** copies the lit slot to the other. Loading a preset loads it into the lit slot. DAW sessions keep both slots; older sessions open with B as a copy of A
+
 Standalone app (macOS)
 - Runs SF2 without a DAW: plug the mic's interface in, pick it under **Input**, pick headphones or speakers under **Output**, and listen
 - The strip under the window picks the input device and which four inputs carry the mic, the output device and the first output, and shows the sample rate and buffer size. **Audio Settings...** (Cmd+,) has the sample rate, buffer size and every channel
 - The Output panel's **Output format** menu picks what SF2 decodes to (mono, stereo, binaural, surround up to 7.1.4, or B-format); its channels play from the first output in order
 - The input starts live; **Mute input** (Cmd+Shift+M) silences it if speakers feed back. macOS asks for microphone access on first launch
-- File menu: Open Preset (Cmd+O), Save Preset As (Cmd+S) and Reset to Default Settings. Settings and devices are remembered between launches
-- Control menu: keyboard shortcuts for rotate, tilt, tumble, polar pattern, stereo angle, gain, HPF, mounting, formats, Live mode and the limiter, with a ready-made Stream Deck + profile. See [docs/STREAMDECK.md](docs/STREAMDECK.md)
+- File menu: Save Preset (Cmd+S), Save Preset As (Cmd+Shift+S), Open Preset File (Cmd+O) and Reset to Default Settings. A Presets menu lists every preset. Settings and devices are remembered between launches
+- Control menu: keyboard shortcuts for rotate, tilt, tumble, polar pattern, stereo angle, gain, HPF, mounting, formats, Live mode, the limiter, A/B and presets, with a ready-made Stream Deck + profile. See [docs/STREAMDECK.md](docs/STREAMDECK.md)
 
 Formats: VST3 and Standalone on all platforms, AU on macOS. AAX later.
 
@@ -53,7 +59,7 @@ Formats: VST3 and Standalone on all platforms, AU on macOS. AAX later.
 | `dsp/` | Host-independent DSP library (`sf2dsp`), plain C++20, no JUCE |
 | `sofa/` | SOFA HRTF loader (`sf2sofa`), builds libmysofa and zlib |
 | `packaging/` | Install notes shipped in the release zips |
-| `tests/` | GoogleTest unit tests for the DSP |
+| `tests/` | GoogleTest unit tests for the DSP, and `PluginTests.cpp` for presets and A/B |
 | `plugin/` | JUCE 9 plugin: parameters, bus layouts, state, editor |
 | `docs/DESIGN.md` | Research and design |
 
