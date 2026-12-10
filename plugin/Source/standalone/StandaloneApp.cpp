@@ -10,9 +10,11 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
 
+#include "ControlCommands.h"
 #include "DeviceBar.h"
 #include "MicPermission.h"
 #include "../Look.h"
+#include "../PluginProcessor.h"
 
 namespace sf2app
 {
@@ -155,7 +157,7 @@ public:
     }
 
     //==============================================================================
-    juce::StringArray getMenuBarNames() override { return { "File", "Audio" }; }
+    juce::StringArray getMenuBarNames() override { return { "File", "Audio", "Control" }; }
 
     juce::PopupMenu getMenuForIndex (int index, const juce::String&) override
     {
@@ -195,6 +197,10 @@ public:
             m.addSeparator();
             m.addCommandItem (&commands, command::audioSettings);
         }
+        else if (index == 2)
+        {
+            m = control::buildMenu (commands);
+        }
         return m;
     }
 
@@ -207,11 +213,18 @@ public:
     {
         ids.addArray ({ command::about, command::audioSettings, command::openPreset, command::savePreset,
                         command::resetToDefault, command::muteInput });
+        ids.addArray (control::allCommands());
     }
 
     void getCommandInfo (juce::CommandID id, juce::ApplicationCommandInfo& info) override
     {
         using juce::ModifierKeys;
+        if (control::isControlCommand (id))
+        {
+            control::getInfo (id, info, sf2Processor());
+            return;
+        }
+
         switch (id)
         {
             case command::about:
@@ -248,6 +261,14 @@ public:
 
     bool perform (const InvocationInfo& info) override
     {
+        if (control::isControlCommand (info.commandID))
+        {
+            auto* p = sf2Processor();
+            const bool done = p != nullptr && control::perform (info.commandID, *p);
+            commands.commandStatusChanged();   // ticks for Live mode and the limiter
+            return done;
+        }
+
         switch (info.commandID)
         {
             case command::about:          showAbout(); return true;
@@ -270,6 +291,11 @@ public:
     juce::ApplicationCommandManager commands;
 
 private:
+    SF2AudioProcessor* sf2Processor() const
+    {
+        return holder != nullptr ? dynamic_cast<SF2AudioProcessor*> (holder->processor.get()) : nullptr;
+    }
+
     void installContent()
     {
         auto* content = new AppContent (*holder, look);

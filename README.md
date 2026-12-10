@@ -41,6 +41,7 @@ Standalone app (macOS)
 - The Output panel's **Output format** menu picks what SF2 decodes to (mono, stereo, binaural, surround up to 7.1.4, or B-format); its channels play from the first output in order
 - The input starts live; **Mute input** (Cmd+Shift+M) silences it if speakers feed back. macOS asks for microphone access on first launch
 - File menu: Open Preset (Cmd+O), Save Preset As (Cmd+S) and Reset to Default Settings. Settings and devices are remembered between launches
+- Control menu: keyboard shortcuts for rotate, tilt, tumble, polar pattern, stereo angle, gain, HPF, mounting, formats, Live mode and the limiter, with a ready-made Stream Deck + profile. See [docs/STREAMDECK.md](docs/STREAMDECK.md)
 
 Formats: VST3 and Standalone on all platforms, AU on macOS. AAX later.
 
