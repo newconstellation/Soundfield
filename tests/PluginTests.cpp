@@ -1,4 +1,4 @@
-// Plug-in level tests: presets, A/B compare and their click-free switching.
+// Plug-in level tests: presets, A/B compare and their click-free switching, and Mic Direct Outs.
 
 #include "../plugin/Source/Parameters.h"
 #include "../plugin/Source/PluginProcessor.h"
@@ -358,4 +358,57 @@ TEST (ABCompare, GapIsShort)
     EXPECT_GT (expected, 0.0f);
     float firstHalf = peak (out, 0, static_cast<std::size_t> (0.012 * ToneRig::rate));
     EXPECT_LE (firstHalf, expected * 2.1f);   // no burst while switching
+}
+
+//==============================================================================
+// Mic Direct Outs: standalone only. The plug-in keeps its v1.4 bus layout.
+
+TEST (MicDirectOuts, PluginHasOnlyTheMainOutputBus)
+{
+    auto proc = makeProcessor();
+    EXPECT_EQ (proc->getBusCount (false), 1);
+    EXPECT_EQ (proc->getBusCount (true), 1);
+}
+
+TEST (MicDirectOuts, StandaloneRoutesRawInputsAfterTheMainOutput)
+{
+    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Standalone);
+    auto proc = makeProcessor();
+    juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
+    ASSERT_TRUE (proc->isStandalone());
+
+    auto layout = proc->getBusesLayout();
+    layout.outputBuses.getReference (0) = juce::AudioChannelSet::discreteChannels (8);
+    ASSERT_TRUE (proc->setBusesLayout (layout));
+
+    set (*proc, p::limiterOn, 1.0f);                         // latency to line up with
+    proc->prepareToPlay (48000.0, 256);
+    proc->setStandaloneDirectOuts (SF2AudioProcessor::directOutsAfterMain);   // stereo: outs 3-6
+
+    juce::MidiBuffer midi;
+    juce::AudioBuffer<float> buf (8, 256);
+    auto fill = [&]
+    {
+        buf.clear();
+        for (int c = 0; c < 4; ++c)
+            for (int i = 0; i < 256; ++i)
+                buf.setSample (c, i, 0.01f * static_cast<float> (c + 1));
+    };
+    for (int block = 0; block < 8; ++block)
+    {
+        fill();
+        proc->processBlock (buf, midi);
+    }
+    for (int c = 0; c < 4; ++c)
+        EXPECT_NEAR (buf.getSample (2 + c, 200), 0.01f * static_cast<float> (c + 1), 1.0e-7f) << "direct " << c;
+    EXPECT_EQ (buf.getMagnitude (6, 0, 256), 0.0f);
+    EXPECT_EQ (buf.getMagnitude (7, 0, 256), 0.0f);
+    EXPECT_GT (buf.getMagnitude (0, 0, 256), 0.0f);
+
+    // Saved with the app state; an older state without it leaves the setting alone.
+    proc->setStandaloneDirectOuts (5);
+    const auto saved = stateOf (*proc);
+    proc->setStandaloneDirectOuts (SF2AudioProcessor::directOutsOff);
+    proc->setStateInformation (saved.getData(), static_cast<int> (saved.getSize()));
+    EXPECT_EQ (proc->getStandaloneDirectOuts(), 5);
 }
