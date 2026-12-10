@@ -74,6 +74,7 @@ endif()
 target_sources(SF2 PRIVATE
     Source/Look.cpp
     Source/PluginEditor.cpp
+    Source/MountingView.cpp
     Source/OrientationView.cpp
     Source/PluginProcessor.cpp
     Source/Parameters.cpp

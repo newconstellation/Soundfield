@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include <sf2/DirectOuts.h>
 #include <sf2/Engine.h>
 
 #include "Presets.h"
@@ -92,6 +93,29 @@ public:
 
     double getCurrentSampleRate() const noexcept { return currentSampleRate; }
 
+    //==============================================================================
+    // Mic direct outs: the four raw input channels, delayed to line up with the decoded output.
+    // In a host they are a second output bus ("Mic Direct"), off until the host enables it.
+    // In the standalone app they go to further outputs of the audio device, chosen here.
+
+    static constexpr int directOutsOff = -1;
+    static constexpr int directOutsAfterMain = 0;
+
+    /** directOutsOff, directOutsAfterMain, or the first of SF2's outputs they use (from 1, counted
+        from SF2's first output on the device). */
+    int getStandaloneDirectOuts() const noexcept { return standaloneDirectOuts.load(); }
+    void setStandaloneDirectOuts (int setting);
+
+    /** SF2's outputs the decoded mix uses in the standalone app (mono counts as two, since it is
+        doubled to a pair), so direct outs can be placed after them. */
+    int getStandaloneMainSpan() const;
+
+    /** First of SF2's outputs the direct outs land on for a setting, from 0, or -1 when off. */
+    int getStandaloneDirectOutsFirst (int setting) const;
+
+    /** True if the host has the Mic Direct bus switched on (plug-in only). */
+    bool isDirectBusEnabled() const;
+
 private:
     static constexpr int stateVersion = 2;
 
@@ -101,6 +125,8 @@ private:
                             const sf2::EngineParams&) noexcept;
     void timerCallback() override;
     sf2::EngineParams readParams() const noexcept;
+    /** False for output channels that carry the mic direct outs, which A/B fades leave alone. */
+    bool isMixChannel (int channel) const noexcept;
     int fadeSamples() const noexcept { return juce::jmax (1, juce::roundToInt (jumpFadeSeconds * currentSampleRate)); }
 
     sf2::Engine engine;
@@ -111,6 +137,9 @@ private:
     // copied to however many outputs the audio device has.
     juce::AudioChannelSet standaloneLayout = juce::AudioChannelSet::stereo();
     juce::AudioBuffer<float> standaloneScratch;
+    std::atomic<int> standaloneDirectOuts { directOutsOff };
+
+    sf2::DirectOuts directOuts;
 
     std::atomic<float>* inputFormat = nullptr;
     std::atomic<float>* micModel = nullptr;
