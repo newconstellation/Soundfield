@@ -5,6 +5,8 @@
 #include <sf2/DirectOuts.h>
 #include <sf2/Engine.h>
 
+#include "Presets.h"
+
 #include <atomic>
 #include <vector>
 
@@ -41,6 +43,17 @@ public:
     void setStateInformation (const void* data, int sizeInBytes) override;
 
     juce::AudioProcessorValueTreeState apvts;
+
+    /** Presets and A/B compare (Presets.h). Message thread. */
+    sf2::presets::Manager presets;
+
+    /** Asks the audio thread for a click-free jump: a short fade out on the old settings, a pause
+        as long as the new settings' latency, then a fade back in. Call just before several
+        parameters change at once (A/B, presets). Any thread. */
+    void beginParameterJump() noexcept { jumpRequested.store (true, std::memory_order_release); }
+
+    /** Length of each fade of a jump. */
+    static constexpr double jumpFadeSeconds = 0.006;
 
     //==============================================================================
     // For the editor (message thread).
@@ -107,9 +120,14 @@ private:
     static constexpr int stateVersion = 2;
 
     void configureEngineForLayout();
-    void processStandalone (juce::AudioBuffer<float>&, int numIn, int numOut, const sf2::EngineParams&) noexcept;
+    void render (juce::AudioBuffer<float>&, int start, int length, const sf2::EngineParams&) noexcept;
+    void processStandalone (juce::AudioBuffer<float>&, int start, int length, int numIn, int numOut,
+                            const sf2::EngineParams&) noexcept;
     void timerCallback() override;
     sf2::EngineParams readParams() const noexcept;
+    /** False for output channels that carry the mic direct outs, which A/B fades leave alone. */
+    bool isMixChannel (int channel) const noexcept;
+    int fadeSamples() const noexcept { return juce::jmax (1, juce::roundToInt (jumpFadeSeconds * currentSampleRate)); }
 
     sf2::Engine engine;
     bool outputIsBFormat = false;
@@ -154,6 +172,14 @@ private:
     // Latency the audio thread wants reported. Applied on the message thread by the timer,
     // because setLatencySamples() notifies the host and must not run on the audio thread.
     std::atomic<int> wantedLatency { 0 };
+
+    // Parameter jumps (audio thread state, apart from the request flag).
+    enum class Jump { none, fadeOut, hold, fadeIn };
+    std::atomic<bool> jumpRequested { false };
+    Jump jump = Jump::none;
+    int jumpPos = 0, jumpLength = 0;           // progress through the current stage
+    sf2::EngineParams lastParams, heldParams;  // heldParams: the old settings, while fading out
+    bool lastShotgun = false, heldShotgun = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SF2AudioProcessor)
 };

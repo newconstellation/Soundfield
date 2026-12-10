@@ -49,6 +49,15 @@ Ableton MIDI Map, Reaper Learn, ...) works with the plug-in.
 | Next microphone (A-format) | ⌃⌥8 |
 | Polar pattern: Omni, Wide cardioid, Cardioid, Supercardioid, Hypercardioid, Figure-8 | ⌃⌥⌘1 to ⌃⌥⌘6 |
 | Mute input | ⌘⇧M |
+| A/B: switch | ⌃⌥M |
+| A/B: recall A / recall B | ⌃⌥⌘A / ⌃⌥⌘B |
+| A/B: copy the lit slot to the other | ⌃⌥⌘C |
+| Previous / next preset | ⌃⌥9 / ⌃⌥0 |
+| Save preset | ⌘S |
+
+The third page, **SF2 A/B**, has the compare and preset keys; its first dial steps through presets
+and its press switches A/B, and the other dials repeat gain, polar pattern and stereo angle for
+level-matching and tweaking while you compare.
 
 The limiter commands stay greyed out until the output limiter is in the build.
 

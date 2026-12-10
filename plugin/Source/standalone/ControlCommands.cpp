@@ -23,6 +23,7 @@ namespace
         nextInputFormat, nextOutputFormat, toggleLiveMode, toggleLimiter, nextMicModel,
         limiterCeilingDown, limiterCeilingUp,
         patternOmni, patternWideCardioid, patternCardioid, patternSupercardioid, patternHypercardioid, patternFigure8,
+        abToggle, abRecallA, abRecallB, abCopy, presetPrevious, presetNext,
         endOfCommands
     };
 
@@ -87,6 +88,12 @@ namespace
             case patternSupercardioid:  return { "Supercardioid",            "Polar pattern preset",                        '4', ctrlAltCmd };
             case patternHypercardioid:  return { "Hypercardioid",            "Polar pattern preset",                        '5', ctrlAltCmd };
             case patternFigure8:        return { "Figure-8",                 "Polar pattern preset",                        '6', ctrlAltCmd };
+            case abToggle:              return { "Switch A/B",               "Swap between the A and B settings",           'm', ctrlAlt };
+            case abRecallA:             return { "Recall A",                 "Listen to the A settings",                    'a', ctrlAltCmd };
+            case abRecallB:             return { "Recall B",                 "Listen to the B settings",                    'b', ctrlAltCmd };
+            case abCopy:                return { "Copy to Other Slot",       "Copy A to B, or B to A",                      'c', ctrlAltCmd };
+            case presetPrevious:        return { "Previous Preset",          "Load the previous preset",                    '9', ctrlAlt };
+            case presetNext:            return { "Next Preset",              "Load the next preset",                        '0', ctrlAlt };
             default:                    return { "", "", 0, 0 };
         }
     }
@@ -269,6 +276,15 @@ void getInfo (juce::CommandID id, juce::ApplicationCommandInfo& info, SF2AudioPr
     {
         info.setActive (processor != nullptr && processor->isStandalone());
     }
+    else if (processor != nullptr && (id == abRecallA || id == abRecallB))
+    {
+        info.setTicked (processor->presets.getActiveSlot() == (id == abRecallA ? 0 : 1));
+    }
+    else if (processor != nullptr && id == abCopy)
+    {
+        const int slot = processor->presets.getActiveSlot();
+        info.shortName = "Copy " + sf2::presets::Manager::slotName (slot) + " to " + sf2::presets::Manager::slotName (1 - slot);
+    }
 
     if (processor == nullptr)
         info.setActive (false);
@@ -318,6 +334,12 @@ bool perform (juce::CommandID id, SF2AudioProcessor& p)
         case patternSupercardioid:
         case patternHypercardioid:
         case patternFigure8:        return setValue (p, pattern, namedPatterns[id - patternOmni]);
+        case abToggle:              p.presets.toggleSlot(); return true;
+        case abRecallA:             p.presets.selectSlot (0); return true;
+        case abRecallB:             p.presets.selectSlot (1); return true;
+        case abCopy:                p.presets.copyActiveToOther(); return true;
+        case presetPrevious:        p.presets.step (-1); return true;
+        case presetNext:            p.presets.step (1); return true;
         default:                    return false;
     }
 }
@@ -348,6 +370,9 @@ juce::PopupMenu buildMenu (juce::ApplicationCommandManager& commands)
     m.addSubMenu ("Stereo Output", group ({ stereoTypePrevious, stereoTypeNext }));
     m.addSubMenu ("Output Gain", group ({ gainDown, gainUp, gainReset }));
     m.addSubMenu ("HPF", group ({ hpfDown, hpfUp, hpfOff }));
+    m.addSeparator();
+    m.addSubMenu ("A/B Compare", group ({ abToggle, abRecallA, abRecallB, abCopy }));
+    m.addSubMenu ("Presets", group ({ presetPrevious, presetNext }));
     m.addSeparator();
     m.addCommandItem (&commands, nextOutputFormat);
     m.addCommandItem (&commands, toggleLiveMode);
