@@ -439,6 +439,7 @@ SF2AudioProcessorEditor::SF2AudioProcessorEditor (SF2AudioProcessor& proc)
       inputFormat (apvts, p::inputFormat, "Format"),
       micModel (apvts, p::micModel, "Microphone"),
       orientation (apvts, p::orientation, "Mounting"),
+      mountingPicture (*proc.apvts.getParameter (p::orientation)),
       spacingCorrection (apvts, p::spacingCorrection, "Spacing correction"),
       windHighPass (apvts, p::windHighPass, "HPF", Knob::Kind::Small),
       field (apvts),
@@ -448,6 +449,7 @@ SF2AudioProcessorEditor::SF2AudioProcessorEditor (SF2AudioProcessor& proc)
       roll (apvts, p::roll, "Tumble", Knob::Kind::Small, true),
       stereoType (apvts, p::stereoType, "Stereo type"),
       pattern (apvts, p::pattern, "Polar pattern", Knob::Kind::Large, false, true),
+      patternMenu (*proc.apvts.getParameter (p::pattern)),
       stereoAngle (apvts, p::stereoAngle, "Angle", Knob::Kind::Small),
       abSpacing (apvts, p::abSpacing, "AB spacing", Knob::Kind::Small),
       gain (apvts, p::gain, "Gain", Knob::Kind::Small, true),
@@ -469,8 +471,12 @@ SF2AudioProcessorEditor::SF2AudioProcessorEditor (SF2AudioProcessor& proc)
     limiterCeiling.dial.setTooltip ("Highest true peak the output may reach, in dBTP. -1 dBTP suits most delivery specs.");
     limiterRelease.dial.setTooltip ("How quickly the limiter lets go after a peak.");
 
-    for (auto* c : std::initializer_list<juce::Component*> { &mode, &inputFormat, &micModel, &orientation, &spacingCorrection,
-                                                            &windHighPass, &field, &orientationControl, &yaw, &pitch, &roll, &stereoType, &pattern,
+    // The pattern menu under the polar pattern dial names the pattern, so the dial has no readout.
+    pattern.dial.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
+    sf2ui::addMountingThumbnails (orientation.comboBox());
+
+    for (auto* c : std::initializer_list<juce::Component*> { &mode, &inputFormat, &micModel, &orientation, &mountingPicture, &spacingCorrection,
+                                                            &windHighPass, &field, &orientationControl, &yaw, &pitch, &roll, &stereoType, &pattern, &patternMenu,
                                                             &stereoAngle, &abSpacing, &gain, &lfeCutoff, &shotgunFocus, &shotgun,
                                                             &bFormatOut, &loadSofa, &headModel,
                                                             &limiter, &limiterCeiling, &limiterRelease })
@@ -693,7 +699,25 @@ void SF2AudioProcessorEditor::resized()
         micModel.setBounds (r.removeFromTop (choiceHeight));
         r.removeFromTop (space::small);
         orientation.setBounds (r.removeFromTop (choiceHeight));
-        r.removeFromTop (space::medium);
+        r.removeFromTop (space::small);
+
+        // The mounting picture takes the room left over under the capsules, up to its natural
+        // size; it is left out when the window is too short to show it legibly.
+        {
+            const int below = 84 + space::large + captionHeight + space::small + 4 * (28 + space::unit + 2);
+            const int natural = juce::roundToInt (static_cast<float> (r.getWidth()) / sf2ui::mountingSceneAspect) + 8;
+            const int pictureHeight = juce::jmin (natural, r.getHeight() - below - space::medium);
+            mountingPicture.setVisible (pictureHeight >= 90);
+            if (pictureHeight >= 90)
+            {
+                mountingPicture.setBounds (r.removeFromTop (pictureHeight));
+                r.removeFromTop (space::medium);
+            }
+            else
+            {
+                r.removeFromTop (space::unit);
+            }
+        }
 
         auto row = r.removeFromTop (84);
         windHighPass.setBounds (row.removeFromRight (96));
@@ -759,7 +783,12 @@ void SF2AudioProcessorEditor::resized()
         r.removeFromTop (space::medium);
 
         auto row = r.removeFromTop (156);
-        pattern.setBounds (row.removeFromLeft (156));
+        {
+            auto patternArea = row.removeFromLeft (156);
+            patternMenu.setBounds (patternArea.removeFromBottom (24).withSizeKeepingCentre (136, 24));
+            patternArea.removeFromBottom (2);
+            pattern.setBounds (patternArea);
+        }
         row.removeFromLeft (space::small);
         stereoAngle.setBounds (row.removeFromTop (row.getHeight() / 2).reduced (0, 1));
         abSpacing.setBounds (row.reduced (0, 1));
@@ -832,6 +861,7 @@ void SF2AudioProcessorEditor::updateEnablement()
 
     stereoType.setEnabled (stereo);
     pattern.setEnabled (! bFormat && ! binaural && (coincident || ! stereo));
+    patternMenu.setEnabled (pattern.isEnabled());
     stereoAngle.setEnabled (coincident);
     abSpacing.setEnabled (stereo && type == static_cast<int> (sf2::StereoType::AB));
     shotgun.setEnabled (mono);

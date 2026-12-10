@@ -8,14 +8,8 @@ namespace
 {
     juce::String patternName (float p)
     {
-        // Named first-order patterns, by figure-8 share.
-        struct Named { float value; const char* name; };
-        static constexpr Named names[] = { { 0.0f, "Omni" }, { 0.3f, "Wide cardioid" }, { 0.5f, "Cardioid" },
-                                           { 0.63f, "Supercardioid" }, { 0.75f, "Hypercardioid" }, { 1.0f, "Figure-8" } };
-        for (const auto& n : names)
-            if (std::abs (p - n.value) < 0.005f)
-                return n.name;
-        return juce::String (p, 2);
+        const int named = namedPatternIndex (p);
+        return named >= 0 ? juce::String (namedPatterns[named].name) : juce::String (p, 2);
     }
 } // namespace
 

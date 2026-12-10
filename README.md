@@ -34,6 +34,8 @@ Window
 - Input, sound field and output panels in signal-flow order, with one look throughout (see "Visual system" in docs/DESIGN.md)
 - Live sound-field heat map (colour-blind-safe palette) with markers where the outputs point. Drag the map to rotate the scene; double-click a spot to bring it to the front
 - Rotary controls with typed entry, double-click to reset, Shift-drag for fine control and mouse wheel. The polar-pattern dial draws the virtual mic's pickup shape as you turn it
+- Mounting picture under the Mounting menu: a drawn mic, side on with the front to the right, shown upright on a stand, hung upside down or end-fire on a boom, with an orange front mark. It swings to the new pose when the mounting changes; click it for the next mounting. The Mounting menu shows a small picture of each
+- Polar pattern menu under the polar pattern dial: Omni, Wide cardioid, Cardioid, Supercardioid, Hypercardioid and Figure-8. Between the names it reads "Custom"
 - Capsule and output level meters with a dB scale, peak hold and channel names; latency readout in the header
 
 Standalone app (macOS)
