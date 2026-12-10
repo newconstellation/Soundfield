@@ -454,18 +454,26 @@ SF2AudioProcessorEditor::SF2AudioProcessorEditor (SF2AudioProcessor& proc)
       lfeCutoff (apvts, p::lfeCutoff, "LFE cutoff", Knob::Kind::Small),
       shotgunFocus (apvts, p::shotgunFocus, "Focus", Knob::Kind::Small),
       shotgun (apvts, p::shotgun, "Shotgun (mono)"),
-      bFormatOut (apvts, p::bFormatOut, "B-format")
+      bFormatOut (apvts, p::bFormatOut, "B-format"),
+      limiter (apvts, p::limiterOn, "Limiter"),
+      limiterCeiling (apvts, p::limiterCeiling, "Ceiling", Knob::Kind::Small),
+      limiterRelease (apvts, p::limiterRelease, "Release", Knob::Kind::Small)
 {
     setLookAndFeel (&look);
 
     spacingCorrection.button.setTooltip ("Corrects the capsules' spacing for a flatter response at high frequencies. Adds 0.7 ms.");
     windHighPass.dial.setTooltip ("HPF: steep high-pass filter on the capsules, against wind, handling noise and rumble.");
     shotgun.button.setTooltip ("Narrows a mono virtual mic beyond hypercardioid.");
+    limiter.button.setTooltip ("True-peak limiter on every output channel, linked so the image stays put. "
+                               "Adds 1.8 ms of latency (0.8 ms in Live mode) while on.");
+    limiterCeiling.dial.setTooltip ("Highest true peak the output may reach, in dBTP. -1 dBTP suits most delivery specs.");
+    limiterRelease.dial.setTooltip ("How quickly the limiter lets go after a peak.");
 
     for (auto* c : std::initializer_list<juce::Component*> { &mode, &inputFormat, &micModel, &orientation, &spacingCorrection,
                                                             &windHighPass, &field, &orientationControl, &yaw, &pitch, &roll, &stereoType, &pattern,
                                                             &stereoAngle, &abSpacing, &gain, &lfeCutoff, &shotgunFocus, &shotgun,
-                                                            &bFormatOut, &loadSofa, &headModel })
+                                                            &bFormatOut, &loadSofa, &headModel,
+                                                            &limiter, &limiterCeiling, &limiterRelease })
         addAndMakeVisible (*c);
 
     for (int c = 0; c < 4; ++c)
@@ -514,7 +522,7 @@ SF2AudioProcessorEditor::SF2AudioProcessorEditor (SF2AudioProcessor& proc)
     sendLookAndFeelChange();
 
     setResizable (true, true);
-    setResizeLimits (1000, 640, 2400, 1500);
+    setResizeLimits (1000, 760, 2400, 1500);
     setSize (baseWidth, baseHeight);
     startTimerHz (30);
 }
@@ -617,6 +625,29 @@ void SF2AudioProcessorEditor::paint (juce::Graphics& g)
         g.setColour (loadSofa.isEnabled() ? colour::dim : colour::faint);
         g.setFont (sf2ui::uiFont (11.0f));
         g.drawFittedText (hrtfText, hrtfArea, juce::Justification::centredLeft, 1, 0.85f);
+    }
+
+    // Limiter heading and gain-reduction readout.
+    if (! limiterArea.isEmpty())
+        sf2ui::drawHeading (g, "Limiter", limiterArea);
+    if (! limiterGrArea.isEmpty())
+    {
+        const bool on = limiter.button.getToggleState();
+        auto gr = limiterGrArea;
+        g.setFont (sf2ui::numberFont (12.0f));
+        g.setColour (on ? (limiterGrDb > 0.05f ? colour::accent : colour::dim) : colour::faint);
+        g.drawText (on ? "GR " + juce::String (-limiterGrDb, 1) + " dB" : juce::String ("Off"),
+                    gr.removeFromTop (16), juce::Justification::centredLeft);
+        gr.removeFromTop (space::unit);
+        const auto bar = gr.removeFromTop (6).toFloat();
+        g.setColour (colour::well);
+        g.fillRoundedRectangle (bar, 2.0f);
+        if (on && limiterGrDb > 0.05f)
+        {
+            // 0 to 12 dB of reduction, growing from the left.
+            g.setColour (colour::accent);
+            g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * juce::jlimit (0.0f, 1.0f, limiterGrDb / 12.0f)), 2.0f);
+        }
     }
 
     // Output meters: scale and channel names.
@@ -753,6 +784,21 @@ void SF2AudioProcessorEditor::resized()
         headModel.setBounds (buttons.withTrimmedLeft (space::unit));
         r.removeFromTop (space::medium);
 
+        // Limiter: its heading sits over the switch, in line with the knob captions.
+        row = r.removeFromTop (72);
+        {
+            const int col = row.getWidth() / 3;
+            auto left = row.removeFromLeft (col);
+            limiterArea = left.removeFromTop (captionHeight);
+            left.removeFromTop (2);
+            limiter.setBounds (left.removeFromTop (28));
+            left.removeFromTop (space::unit);
+            limiterGrArea = left.removeFromTop (26).withTrimmedRight (space::small);
+            limiterCeiling.setBounds (row.removeFromLeft (col));
+            limiterRelease.setBounds (row);
+        }
+        r.removeFromTop (space::medium);
+
         metersArea = r;
         auto meters = r.withTrimmedTop (captionHeight + space::small).withTrimmedBottom (14).withTrimmedLeft (30);
         const int n = juce::jmax (1, numMeters);
@@ -792,6 +838,9 @@ void SF2AudioProcessorEditor::updateEnablement()
     shotgunFocus.setEnabled (mono && apvts.getRawParameterValue (p::shotgun)->load() > 0.5f);
     lfeCutoff.setEnabled (description.containsIgnoreCase ("LFE") || description.contains (".1") || description.contains (".2"));
     bFormatOut.setEnabled (bFormat);
+    const bool limiting = apvts.getRawParameterValue (p::limiterOn)->load() > 0.5f;
+    limiterCeiling.setEnabled (limiting);
+    limiterRelease.setEnabled (limiting);
     loadSofa.setEnabled (binaural);
     headModel.setEnabled (binaural);
 }
@@ -849,6 +898,18 @@ void SF2AudioProcessorEditor::timerCallback()
     for (int o = 0; o < outs; ++o)
         outputMeters[static_cast<std::size_t> (o)].setPeak (meters.outputPeak[static_cast<std::size_t> (o)].exchange (0.0f, std::memory_order_relaxed));
 
+    // Limiter gain reduction: jumps up, falls back at about 12 dB a second.
+    {
+        const float g = meters.limiterGain.exchange (1.0f, std::memory_order_relaxed);
+        const float grDb = g < 1.0f ? -20.0f * std::log10 (juce::jmax (1.0e-6f, g)) : 0.0f;
+        const float shown = juce::jmax (0.0f, grDb, limiterGrDb - 0.4f);
+        if (std::abs (shown - limiterGrDb) > 0.005f)
+        {
+            limiterGrDb = shown;
+            repaint (limiterGrArea);
+        }
+    }
+
     // Slower things.
     if (++tick % 6 == 0)
     {
@@ -887,6 +948,7 @@ void SF2AudioProcessorEditor::timerCallback()
                 standaloneOutput.setSelectedItemIndex (processor.getStandaloneOutput(), juce::dontSendNotification);
         }
         repaint (getLocalBounds().removeFromTop (72));   // Live colour of the latency readout
+        repaint (limiterGrArea);                         // limiter switched by automation
     }
 }
 

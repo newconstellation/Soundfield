@@ -6,7 +6,7 @@
 //   input -> capsule trim, polarity, wind high-pass -> A-to-B matrix -> capsule spacing correction
 //         -> [mic-frame B-format] -> mount orientation -> scene rotation -> gain
 //         -> virtual mics per output (speakers, coincident stereo), spaced pair, binaural,
-//            shotgun (mono) or B-format out -> LFE low-pass
+//            shotgun (mono) or B-format out -> LFE low-pass -> optional true-peak limiter
 //
 // The first stage runs on the four input channels. After it, every output that is a plain mix of
 // B-format (speakers, coincident stereo, B-format) collapses to one (numOutputs x 4) gain matrix
@@ -24,6 +24,7 @@
 #include "Shotgun.h"
 #include "SpacedPair.h"
 #include "Speakers.h"
+#include "TruePeakLimiter.h"
 
 #include <array>
 #include <atomic>
@@ -91,6 +92,13 @@ struct EngineParams
         (set on the Binaural object from the message thread). Coincident, speaker and B-format
         outputs have no latency either way. */
     bool liveMode = false;
+
+    /** Optional output limiter (off by default): a linked true-peak limiter on every output
+        channel. Adds the limiter's look-ahead to the latency while on (1.7 ms at 48 kHz, or
+        0.7 ms in Live mode). */
+    bool   limiterOn        = false;
+    double limiterCeilingDb = -1.0;    ///< dBTP
+    double limiterReleaseMs = 100.0;
 };
 
 /** The microphone pair a spaced stereo type uses. */
@@ -171,6 +179,10 @@ public:
         std::array<std::atomic<float>, 10> covariance {};
         std::atomic<float> covarianceSamples { 0.0f };
         std::atomic<bool> resetCovariance { false };
+
+        /** Smallest gain the output limiter applied since the UI last read it (1 = none). The UI
+            exchanges it with 1. */
+        std::atomic<float> limiterGain { 1.0f };
     };
 
     Meters& getMeters() noexcept { return meters; }
@@ -245,6 +257,9 @@ private:
     SpacedPair spaced, spacedLive;
     bool lastLive = false;
     Binaural binaural;
+
+    TruePeakLimiter limiter;
+    bool limiterWasOn = false;
 
     EngineParams lastParams;
     Meters meters;

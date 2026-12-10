@@ -100,6 +100,9 @@ SF2AudioProcessor::SF2AudioProcessor()
     stereoType   = apvts.getRawParameterValue (p::stereoType);
     abSpacing    = apvts.getRawParameterValue (p::abSpacing);
     liveMode     = apvts.getRawParameterValue (p::liveMode);
+    limiterOn      = apvts.getRawParameterValue (p::limiterOn);
+    limiterCeiling = apvts.getRawParameterValue (p::limiterCeiling);
+    limiterRelease = apvts.getRawParameterValue (p::limiterRelease);
     for (int c = 0; c < 4; ++c)
     {
         capsuleTrim[static_cast<std::size_t> (c)]   = apvts.getRawParameterValue (p::capsuleTrim (c + 1));
@@ -242,6 +245,9 @@ sf2::EngineParams SF2AudioProcessor::readParams() const noexcept
     p.stereoType     = static_cast<sf2::StereoType> (juce::roundToInt (stereoType->load()));
     p.abSpacingCm    = abSpacing->load();
     p.liveMode       = liveMode->load() > 0.5f;
+    p.limiterOn        = limiterOn->load() > 0.5f;
+    p.limiterCeilingDb = limiterCeiling->load();
+    p.limiterReleaseMs = limiterRelease->load();
     for (std::size_t c = 0; c < 4; ++c)
     {
         p.capsuleTrimDb[c] = capsuleTrim[c]->load();
@@ -262,7 +268,7 @@ void SF2AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             engine.setOutputLayout (wanted);
     }
 
-    // Shotgun, spacing correction, Live mode and the stereo type change the latency; the engine handles the
+    // Shotgun, spacing correction, Live mode, the limiter and the stereo type change the latency; the engine handles the
     // switch in real time and the timer reports the new latency to the host.
     engine.setShotgunEnabled (shotgunOn->load() > 0.5f);
     const auto params = readParams();

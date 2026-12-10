@@ -79,6 +79,7 @@ void Engine::prepare (double newSampleRate, int maximumBlockSize)
     spaced.prepare (sampleRate, maxBlock, stftSize);
     spacedLive.prepare (sampleRate, maxBlock, liveStftSize);
     binaural.prepare (sampleRate, maxBlock);
+    limiter.prepare (sampleRate);
 
     for (std::size_t m = 0; m < numMicModels; ++m)
         corrections[m] = designArrayCorrection (getMicProfile (static_cast<MicModel> (m)), sampleRate);
@@ -124,6 +125,7 @@ void Engine::reset() noexcept
     spaced.reset();
     spacedLive.reset();
     binaural.reset();
+    limiter.reset();
     snapToTarget = true;
 }
 
@@ -253,6 +255,9 @@ int Engine::getLatencySamples (const EngineParams& rawParams) const noexcept
         latency += binaural.getLatencySamples();
     else if (mode == OutputMode::Stereo && params.stereoType != StereoType::Coincident)
         latency += (params.liveMode ? spacedLive : spaced).getLatencySamples();
+
+    if (params.limiterOn)
+        latency += limiter.getLatencySamples (params.liveMode);
 
     return latency;
 }
@@ -575,6 +580,23 @@ void Engine::process (const float* const* inputs, int numInputChannels,
     currentInput = inTarget;
     current = target;
     currentWorld = worldTarget;
+
+    if (params.limiterOn)
+    {
+        // Linked across every output channel, so the image (and B-format's direction) is kept.
+        // Turning it on starts from a clean state rather than from audio heard long ago.
+        if (! limiterWasOn || limiter.isLowLatency() != params.liveMode)
+        {
+            limiter.setLowLatency (params.liveMode);
+            limiter.reset();
+        }
+        limiter.process (outputs, std::min (numOutputChannels, numOutputs), numSamples,
+                         params.limiterCeilingDb, params.limiterReleaseMs);
+        const float g = limiter.takeMinimumGain();
+        float shown = meters.limiterGain.load (std::memory_order_relaxed);
+        while (g < shown && ! meters.limiterGain.compare_exchange_weak (shown, g, std::memory_order_relaxed)) {}
+    }
+    limiterWasOn = params.limiterOn;
 
     publishMeters (outputs, numOutputChannels, numSamples);
 }

@@ -9,6 +9,7 @@ add_library(sf2dsp STATIC
     src/SoundFieldMap.cpp
     src/SpacedPair.cpp
     src/Speakers.cpp
+    src/TruePeakLimiter.cpp
     src/VirtualSpeakers.cpp
 )
 

@@ -152,7 +152,7 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
-    static constexpr int baseWidth = 1120, baseHeight = 700;
+    static constexpr int baseWidth = 1120, baseHeight = 780;
 
 private:
     struct Capsule
@@ -193,10 +193,13 @@ private:
     Switch shotgun;
     Choice bFormatOut;
     juce::TextButton loadSofa { "Load SOFA..." }, headModel { "Head model" };
+    Switch limiter;
+    Knob limiterCeiling, limiterRelease;
     std::unique_ptr<juce::FileChooser> chooser;
     std::array<LevelMeter, sf2::Engine::maxOutputs> outputMeters;
 
-    juce::Rectangle<int> hrtfArea, capsulesArea, metersArea;   // set by resized(), drawn by paint()
+    juce::Rectangle<int> hrtfArea, capsulesArea, metersArea, limiterArea, limiterGrArea;   // set by resized(), drawn by paint()
+    float limiterGrDb = 0.0f;     // gain reduction shown, dB (positive), with a slow fall
     juce::String latencyText, latencySamplesText, outputText, hrtfText;
     std::vector<juce::String> meterNames;
 

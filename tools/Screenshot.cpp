@@ -30,7 +30,8 @@ int main (int argc, char* argv[])
         if (auto* p = proc.apvts.getParameter (sf2::params::stereoType))
             p->setValueNotifyingHost (p->convertTo0to1 (5.0f));
 
-    // Extra words after the layout: "live", "2d" (orientation control's 2D look), "rotated".
+    // Extra words after the layout: "live", "2d" (orientation control's 2D look), "rotated",
+    // "limiter" (limiter on, driven 12 dB into it), "small" (smallest window size).
     juce::StringArray extras;
     for (int i = 3; i < argc; ++i)
         extras.add (argv[i]);
@@ -45,10 +46,17 @@ int main (int argc, char* argv[])
             if (auto* p = proc.apvts.getParameter (id))
                 p->setValueNotifyingHost (p->convertTo0to1 (v));
 
+    if (extras.contains ("limiter"))
+        for (auto [id, v] : { std::pair { sf2::params::limiterOn, 1.0f }, { sf2::params::gain, 12.0f } })
+            if (auto* p = proc.apvts.getParameter (id))
+                p->setValueNotifyingHost (p->convertTo0to1 (v));
+
     const int block = 512;
     proc.prepareToPlay (48000.0, block);
 
     std::unique_ptr<juce::AudioProcessorEditor> editor (proc.createEditor());
+    if (extras.contains ("small"))
+        editor->setSize (1000, 760);
 
     // Noise from front-left and a little above, as an A-format NT-SF1 would capture it.
     std::mt19937 rng (1);
