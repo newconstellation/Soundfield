@@ -34,7 +34,7 @@ public:
     static constexpr double lookaheadMs = 1.5, liveLookaheadMs = 0.5;
 
     /** Delay of the true-peak interpolator, in samples. */
-    static constexpr int detectorDelay = 12;
+    static constexpr int detectorDelay = 16;
 
     /** Allocates; not for the audio thread. Starts in Studio (normal look-ahead) mode. */
     void prepare (double sampleRate);

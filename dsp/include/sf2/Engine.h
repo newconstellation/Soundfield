@@ -94,8 +94,8 @@ struct EngineParams
     bool liveMode = false;
 
     /** Optional output limiter (off by default): a linked true-peak limiter on every output
-        channel. Adds the limiter's look-ahead to the latency while on (1.7 ms at 48 kHz, or
-        0.7 ms in Live mode). */
+        channel. Adds the limiter's look-ahead to the latency while on (1.8 ms at 48 kHz, or
+        0.8 ms in Live mode). */
     bool   limiterOn        = false;
     double limiterCeilingDb = -1.0;    ///< dBTP
     double limiterReleaseMs = 100.0;
