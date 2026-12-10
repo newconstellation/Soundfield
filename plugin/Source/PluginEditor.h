@@ -2,7 +2,8 @@
 
 // SF2's window (docs/DESIGN.md, "Interface design"): input on the left, the live sound-field map
 // in the centre with the scene rotation under it, output on the right, all in signal-flow order.
-// The header holds the Studio / Live switch and the latency the host compensates.
+// The header holds the presets and A/B compare, the Studio / Live switch and the latency the host
+// compensates.
 //
 // The map shows the scene as the virtual mics hear it, after orientation and rotation: front in
 // the middle, left to the left, up at the top. Drag it to rotate the scene (yaw and pitch), or
@@ -14,6 +15,7 @@
 #include "PluginProcessor.h"
 #include "MountingView.h"
 #include "OrientationView.h"
+#include "PresetBar.h"
 
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <sf2/SoundFieldMap.h>
@@ -179,6 +181,7 @@ private:
     juce::TooltipWindow tooltips { this, 600 };
 
     ModeSwitch mode;
+    sf2ui::PresetBar presetBar;
 
     Choice inputFormat, micModel, orientation;
     MountingView mountingPicture;
