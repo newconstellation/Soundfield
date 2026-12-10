@@ -150,9 +150,9 @@ Mat4 Engine::inputToMicAmbiX (const EngineParams& params) noexcept
 
 Mat4 Engine::micToWorld (const EngineParams& params) noexcept
 {
-    Mat3 rotation = sceneRotation (params.yawDeg, params.pitchDeg, params.rollDeg);
-    if (params.inputFormat == InputFormat::AFormat)
-        rotation = rotation * mountRotation (params.orientation);
+    // The mount applies to B-format too: a SoundField processor's B-format still comes from a mic
+    // that may hang inverted or point end-fire.
+    const Mat3 rotation = sceneRotation (params.yawDeg, params.pitchDeg, params.rollDeg) * mountRotation (params.orientation);
     return ambiXRotation (rotation);
 }
 
@@ -331,7 +331,8 @@ void Engine::runInputStage (int len, const EngineParams& params, const Mat4& fro
     float* ch[4] = { scratch.data(), scratch.data() + maxBlock, scratch.data() + 2 * maxBlock, scratch.data() + 3 * maxBlock };
     const bool aFormat = params.inputFormat == InputFormat::AFormat;
 
-    if (aFormat && windCutoff > 0.0)
+    // The HPF runs on all four channels alike, so it is safe on B-format as well as capsule signals.
+    if (windCutoff > 0.0)
         for (std::size_t c = 0; c < 4; ++c)
         {
             auto& stages = windFilters[c];
@@ -458,7 +459,7 @@ void Engine::process (const float* const* inputs, int numInputChannels,
     }
 
     updateLfeFilters (params.lfeCutoffHz);
-    updateWindFilters (params.inputFormat == InputFormat::AFormat ? params.windHighPassHz : 0.0);
+    updateWindFilters (params.windHighPassHz);
     updateCorrectionTaps (params);
 
     if (usesWorldPath (params) != usesWorldPath (lastParams))

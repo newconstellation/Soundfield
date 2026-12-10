@@ -128,6 +128,12 @@ juce::AudioChannelSet SF2AudioProcessor::getOutputLayout() const
     return isStandalone() ? standaloneLayout : getChannelLayoutOfBus (false, 0);
 }
 
+int SF2AudioProcessor::getStandaloneOutputChannels (int index)
+{
+    const auto& list = standaloneOutputs();
+    return index >= 0 && index < static_cast<int> (list.size()) ? list[static_cast<std::size_t> (index)].set.size() : 0;
+}
+
 juce::StringArray SF2AudioProcessor::getStandaloneOutputNames()
 {
     juce::StringArray names;
@@ -315,6 +321,15 @@ void SF2AudioProcessor::processStandalone (juce::AudioBuffer<float>& buffer, int
 
 void SF2AudioProcessor::timerCallback()
 {
+    // Standalone: a format wider than the audio device can't be heard (and greys out the stereo
+    // controls), so fall back to stereo, or mono on a one-output device.
+    if (isStandalone() && prepared)
+    {
+        const int outs = getTotalNumOutputChannels();
+        if (outs > 0 && standaloneLayout.size() > outs)
+            setStandaloneOutput (outs >= 2 ? 1 : 0);
+    }
+
     // Binaural filters for Live mode are redesigned here, off the audio thread; the audio thread
     // picks them up (and their shorter latency) through the usual hand-over.
     engine.getBinaural().setLowLatency (liveMode->load() > 0.5f);

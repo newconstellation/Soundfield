@@ -70,6 +70,10 @@ public:
 
     /** Menu entries, in order. Binaural is the stereo layout with the binaural stereo type. */
     static juce::StringArray getStandaloneOutputNames();
+    /** Channels the menu entry needs. */
+    static int getStandaloneOutputChannels (int index);
+    /** Outputs the audio device has open (standalone), so wider formats can be disabled. */
+    int getDeviceOutputs() const { return getTotalNumOutputChannels(); }
     int getStandaloneOutput() const;
     void setStandaloneOutput (int index);
 

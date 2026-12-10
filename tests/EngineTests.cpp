@@ -101,6 +101,37 @@ TEST (Engine, OrientationCompensatesTheMount)
     }
 }
 
+TEST (Engine, OrientationAppliesToBFormatInput)
+{
+    // B-format from an inverted or end-fire mic is still in the mic's frame.
+    Engine e;
+    e.setOutputLayout (OutputMode::AmbiX);
+
+    std::mt19937 rng (11);
+    for (auto [o, mount] : { std::pair { MountOrientation::Inverted, rotationX (180) },
+                             std::pair { MountOrientation::EndFire, rotationY (90) } })
+    {
+        EngineParams p;
+        p.inputFormat = InputFormat::AmbiX;
+        p.orientation = o;
+        const auto g = e.computeGainMatrix (p);
+        for (int n = 0; n < 20; ++n)
+        {
+            const Vec3 world = randomDirection (rng);
+            const Vec3 inMicFrame = mount.transposed() * world;
+            const auto micSignal = encodeAmbiX (inMicFrame);
+            const auto ideal = encodeAmbiX (world);
+            for (std::size_t out = 0; out < 4; ++out)
+            {
+                double y = 0.0;
+                for (std::size_t j = 0; j < 4; ++j)
+                    y += g[out][j] * micSignal[j];
+                EXPECT_NEAR (y, ideal[out], 1e-9);
+            }
+        }
+    }
+}
+
 TEST (Engine, BFormatInputPassesThrough)
 {
     Engine e;
