@@ -48,6 +48,7 @@ target_compile_definitions(SF2 PUBLIC JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP=1)
 if(TARGET SF2_Standalone)
     target_sources(SF2_Standalone PRIVATE
         Source/standalone/StandaloneApp.cpp
+        Source/standalone/ControlCommands.cpp
         Source/standalone/DeviceBar.cpp)
     if(APPLE)
         target_sources(SF2_Standalone PRIVATE Source/standalone/MicPermission_mac.mm)
