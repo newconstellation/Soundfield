@@ -13,6 +13,7 @@
 #include "ControlCommands.h"
 #include "DeviceBar.h"
 #include "MicPermission.h"
+#include "Routing.h"
 #include "../Look.h"
 #include "../PluginProcessor.h"
 #include "../PresetBar.h"
@@ -30,7 +31,9 @@ namespace command
         savePreset,
         resetToDefault,
         muteInput,
-        savePresetAs
+        savePresetAs,
+        routing,
+        directOuts
     };
 }
 
@@ -42,7 +45,11 @@ class AppContent final : public juce::Component,
 public:
     AppContent (juce::StandalonePluginHolder& h, juce::LookAndFeel& look)
         : holder (h),
-          bar (h.deviceManager, h.getMuteInputValue(), [this, &look] { showAudioSettings (holder.deviceManager, look); })
+          lookAndFeel (look),
+          routing (makeController (h)),
+          bar (h.deviceManager, sf2Processor(), h.getMuteInputValue(),
+               [this] { showAudioSettings (holder.deviceManager, lookAndFeel); },
+               [this] { openRouting(); })
     {
         bar.setLookAndFeel (&look);
         addAndMakeVisible (bar);
@@ -51,8 +58,16 @@ public:
 
     ~AppContent() override
     {
+        delete routingWindow.getComponent();
+        routing = nullptr;
         deleteEditor();
         bar.setLookAndFeel (nullptr);
+    }
+
+    void openRouting()
+    {
+        if (auto* p = sf2Processor())
+            showRouting (holder.deviceManager, *p, lookAndFeel, routingWindow);
     }
 
     void createEditor()
@@ -94,9 +109,21 @@ public:
     }
 
 private:
+    SF2AudioProcessor* sf2Processor() const { return dynamic_cast<SF2AudioProcessor*> (holder.processor.get()); }
+
+    static std::unique_ptr<RoutingController> makeController (juce::StandalonePluginHolder& h)
+    {
+        if (auto* p = dynamic_cast<SF2AudioProcessor*> (h.processor.get()))
+            return std::make_unique<RoutingController> (h.deviceManager, *p);
+        return nullptr;
+    }
+
     juce::StandalonePluginHolder& holder;
+    juce::LookAndFeel& lookAndFeel;
+    std::unique_ptr<RoutingController> routing;
     DeviceBar bar;
     std::unique_ptr<juce::AudioProcessorEditor> editor;
+    juce::Component::SafePointer<juce::DocumentWindow> routingWindow;
 };
 
 //==============================================================================
@@ -199,8 +226,8 @@ public:
                 m.addSubMenu ("Output Device", deviceMenu (false, setup.outputDeviceName));
                 m.addSeparator();
             }
-            if (auto* p = sf2Processor())
-                m.addSubMenu ("Mic Direct Outs", directOutsMenu (*p, dm));
+            m.addCommandItem (&commands, command::routing);
+            m.addCommandItem (&commands, command::directOuts);
             m.addSeparator();
             m.addCommandItem (&commands, command::muteInput);
             m.addSeparator();
@@ -215,58 +242,14 @@ public:
 
     void menuItemSelected (int, int) override {}
 
-    /** Where the four raw mic channels go, on the device's own output numbers. */
-    static juce::PopupMenu directOutsMenu (SF2AudioProcessor& p, juce::AudioDeviceManager& dm)
-    {
-        constexpr int four = sf2::DirectOuts::numChannels;
-        int firstDeviceOut = 0;
-        if (auto* device = dm.getCurrentAudioDevice())
-            firstDeviceOut = juce::jmax (0, device->getActiveOutputChannels().findNextSetBit (0));
-
-        const int outs = p.getTotalNumOutputChannels();       // outputs SF2 has open on the device
-        const int mainSpan = juce::jmin (p.getStandaloneMainSpan(), outs);
-        const int current = p.getStandaloneDirectOuts();
-
-        auto range = [firstDeviceOut] (int first)
-        {
-            return "Out " + juce::String (firstDeviceOut + first + 1) + "-" + juce::String (firstDeviceOut + first + four);
-        };
-
-        juce::PopupMenu sub;
-        sub.addItem ("Off", true, current == SF2AudioProcessor::directOutsOff,
-                     [&p] { p.setStandaloneDirectOuts (SF2AudioProcessor::directOutsOff); });
-
-        const int after = p.getStandaloneMainSpan();
-        const bool afterFits = after + four <= outs;
-        sub.addItem ("After the Main Output (" + range (after) + ")"
-                         + (afterFits ? juce::String() : "  (needs " + juce::String (after + four) + " outputs)"),
-                     true, current == SF2AudioProcessor::directOutsAfterMain,
-                     [&p] { p.setStandaloneDirectOuts (SF2AudioProcessor::directOutsAfterMain); });
-
-        if (outs > four)
-        {
-            sub.addSeparator();
-            sub.addSectionHeader ("Fixed outputs");
-            for (int first = 1; first + four <= outs; ++first)
-            {
-                const bool overlaps = first < mainSpan;
-                sub.addItem (range (first) + (overlaps ? "  (overlaps the main output)" : ""), ! overlaps, current == first,
-                             [&p, first] { p.setStandaloneDirectOuts (first); });
-            }
-        }
-
-        sub.addSeparator();
-        sub.addItem ("The four mic inputs, untouched and delayed to line up with the main output", false, false, nullptr);
-        return sub;
-    }
-
     //==============================================================================
     juce::ApplicationCommandTarget* getNextCommandTarget() override { return nullptr; }
 
     void getAllCommands (juce::Array<juce::CommandID>& ids) override
     {
         ids.addArray ({ command::about, command::audioSettings, command::openPreset, command::savePreset,
-                        command::savePresetAs, command::resetToDefault, command::muteInput });
+                        command::savePresetAs, command::resetToDefault, command::muteInput,
+                        command::routing, command::directOuts });
         ids.addArray (control::allCommands());
     }
 
@@ -310,6 +293,22 @@ public:
             case command::resetToDefault:
                 info.setInfo ("Reset to Default Settings", "Put every control back to its default", "File", 0);
                 break;
+            case command::routing:
+                info.setInfo ("Routing...", "Where the main output and the mic direct outs go", "Audio", 0);
+                info.addDefaultKeypress ('r', ModifierKeys::commandModifier);
+                info.setActive (sf2Processor() != nullptr);
+                break;
+            case command::directOuts:
+            {
+                auto* p = sf2Processor();
+                juce::String name = "Mic Direct Outs";
+                if (p != nullptr && p->getStandaloneRouting().directOn)
+                    name << " (" << outputRange (p->getStandaloneRouting().directFirst, 4) << ")";
+                info.setInfo (name, "Send the four mic channels to outputs of their own, for recording", "Audio", 0);
+                info.setActive (p != nullptr);
+                info.setTicked (p != nullptr && p->getStandaloneRouting().directOn);
+                break;
+            }
             case command::muteInput:
                 info.setInfo ("Mute Input", "Silence the mic", "Audio", 0);
                 info.setTicked (holder->getMuteInputValue().getValue());
@@ -347,6 +346,18 @@ public:
                 return true;
             }
             case command::resetToDefault: resetToDefault(); return true;
+            case command::routing:
+                if (auto* content = dynamic_cast<AppContent*> (getContentComponent()))
+                    content->openRouting();
+                return true;
+            case command::directOuts:
+                if (auto* p = sf2Processor())
+                {
+                    setDirectOutsFromMenu (*p, holder->deviceManager, ! p->getStandaloneRouting().directOn);
+                    commands.commandStatusChanged();
+                    return true;
+                }
+                return false;
             case command::muteInput:
             {
                 auto& v = holder->getMuteInputValue();
@@ -439,13 +450,9 @@ public:
         auto holder = std::make_unique<juce::StandalonePluginHolder> (&settings, false);
         auto* holderPtr = holder.get();
 
-        // JUCE opens only as many outputs as the plug-in's default bus (stereo). Open them all the
-        // first time, so 5.1, 7.1.4 and B-format reach the interface; later the user's choice stands.
-        if (! settings.getBoolValue ("outputsOpened") && holder->deviceManager.getCurrentAudioDevice() != nullptr)
-        {
-            DeviceBar::selectOutputs (holder->deviceManager, 0);
-            settings.setValue ("outputsOpened", true);
-        }
+        // JUCE opens only as many outputs as the plug-in's default bus (stereo). The routing
+        // controller (Routing.h) opens the ones SF2's routing needs, so 5.1, 7.1.4, B-format and
+        // the mic direct outs reach the interface.
         window = std::make_unique<MainWindow> (getApplicationName(), std::move (holder), settings);
         window->setVisible (true);
 

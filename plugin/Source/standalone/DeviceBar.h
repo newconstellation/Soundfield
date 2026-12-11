@@ -7,6 +7,10 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "Routing.h"
+
+class SF2AudioProcessor;
+
 namespace sf2app
 {
 
@@ -18,7 +22,8 @@ class DeviceBar final : public juce::Component,
 public:
     static constexpr int height = 48;
 
-    DeviceBar (juce::AudioDeviceManager&, juce::Value muteInput, std::function<void()> showSettings);
+    DeviceBar (juce::AudioDeviceManager&, SF2AudioProcessor*, juce::Value muteInput,
+               std::function<void()> showSettings, std::function<void()> showRouting);
     ~DeviceBar() override;
 
     void paint (juce::Graphics&) override;
@@ -33,8 +38,6 @@ public:
     /** SF2 takes four consecutive inputs; `first` is the first of them, from 0. */
     static void selectInputs (juce::AudioDeviceManager&, int first);
 
-    /** Outputs from `first` up, as many as SF2 can feed. */
-    static void selectOutputs (juce::AudioDeviceManager&, int first);
 
     static constexpr int inputsNeeded = 4;
 
@@ -42,17 +45,21 @@ private:
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void timerCallback() override;
     void refresh();
+    void refreshOutputChoices();
     void updateStatus();
 
     juce::AudioDeviceManager& devices;
+    SF2AudioProcessor* processor;
     juce::Value mute;
 
     juce::ComboBox inputDevice, inputChannels, outputDevice, outputChannels;
     juce::TextButton muteButton { "Mute input" }, settingsButton { "Audio Settings..." };
     juce::TextButton fixButton;
+    RoutingButton routingButton;
 
     juce::Rectangle<int> inputHeading, outputHeading, statusArea;
     juce::String status, warning;
+    int numOutputChoices = 0, outputSpan = -1;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DeviceBar)
 };

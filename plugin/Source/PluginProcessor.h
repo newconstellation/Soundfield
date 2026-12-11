@@ -4,10 +4,13 @@
 
 #include <sf2/DirectOuts.h>
 #include <sf2/Engine.h>
+#include <sf2/OutputRouting.h>
 
 #include "Presets.h"
 
+#include <array>
 #include <atomic>
+#include <functional>
 #include <vector>
 
 class SF2AudioProcessor final : public juce::AudioProcessor,
@@ -86,32 +89,46 @@ public:
     static juce::StringArray getStandaloneOutputNames();
     /** Channels the menu entry needs. */
     static int getStandaloneOutputChannels (int index);
-    /** Outputs the audio device has open (standalone), so wider formats can be disabled. */
-    int getDeviceOutputs() const { return getTotalNumOutputChannels(); }
+    /** Outputs open on the audio device in a row from the main output's first (standalone), so
+        wider formats can be disabled. */
+    int getDeviceOutputs() const;
     int getStandaloneOutput() const;
     void setStandaloneOutput (int index);
 
     double getCurrentSampleRate() const noexcept { return currentSampleRate; }
 
     //==============================================================================
-    // Standalone Mic Direct Outs: the four raw input channels, delayed to line up with the decoded
-    // output, on further outputs of the audio device. Not in the plug-in: a DAW already records
-    // the mic tracks feeding SF2.
+    // Standalone output routing (sf2/OutputRouting.h), message thread. Outputs are the audio
+    // device's own numbers, from 0. The main output plays from mainFirst; the mic direct outs (the
+    // four inputs, delayed to line up with it) are pinned to four outputs of their own. Not in the
+    // plug-in: a DAW already records the mic tracks feeding SF2.
 
-    static constexpr int directOutsOff = -1;
-    static constexpr int directOutsAfterMain = 0;
+    /** The current routing, with mainChannels taken from the output format. */
+    sf2::RoutingSettings getStandaloneRouting() const noexcept;
+    void setStandaloneMainFirst (int deviceOutput);
+    void setStandaloneDirectOuts (bool on, int firstDeviceOutput);
+    sf2::DirectSignal getStandaloneDirectSignal() const noexcept;
+    void setStandaloneDirectSignal (sf2::DirectSignal);
 
-    /** directOutsOff, directOutsAfterMain, or the first of SF2's outputs they use (from 1, counted
-        from SF2's first output on the device). */
-    int getStandaloneDirectOuts() const noexcept { return standaloneDirectOuts.load(); }
-    void setStandaloneDirectOuts (int setting);
+    /** The device's active outputs, ascending. The app passes them in whenever the device changes,
+        so the audio thread knows which device output each buffer channel is. */
+    void setStandaloneActiveOutputs (const std::vector<int>& deviceOutputs);
+    std::vector<int> getStandaloneActiveOutputs() const;
 
-    /** SF2's outputs the decoded mix uses in the standalone app (mono counts as two, since it is
-        doubled to a pair), so direct outs can be placed after them. */
-    int getStandaloneMainSpan() const;
+    /** Where each main channel and direct out lands with the current settings and device. */
+    sf2::RoutingMap getStandaloneRoutingMap() const;
 
-    /** First of SF2's outputs the direct outs land on for a setting, from 0, or -1 when off. */
-    int getStandaloneDirectOutsFirst (int setting) const;
+    /** Called (message thread) after any routing setting changes, so the app can open the outputs. */
+    std::function<void()> onStandaloneRoutingChanged;
+
+    /** True until the app has told SF2 where the main output starts (a fresh install, or a state
+        from before v1.6, when it was simply the device's first open output). The app then passes it
+        to resolveStandaloneRouting(), which also moves a v1.5 direct-out setting to device outputs. */
+    bool standaloneRoutingNeedsDevice() const noexcept { return ! mainFirstKnown; }
+    void resolveStandaloneRouting (int firstOpenOutput);
+
+    /** Peak level of each direct out since the last call (linear), for the Routing window's meters. */
+    float takeDirectOutPeak (int index) noexcept;
 
 private:
     static constexpr int stateVersion = 2;
@@ -124,6 +141,7 @@ private:
     sf2::EngineParams readParams() const noexcept;
     /** False for output channels that carry the mic direct outs, which A/B fades leave alone. */
     bool isMixChannel (int channel) const noexcept;
+    void routingChanged();
     int fadeSamples() const noexcept { return juce::jmax (1, juce::roundToInt (jumpFadeSeconds * currentSampleRate)); }
 
     sf2::Engine engine;
@@ -134,7 +152,19 @@ private:
     // copied to however many outputs the audio device has.
     juce::AudioChannelSet standaloneLayout = juce::AudioChannelSet::stereo();
     juce::AudioBuffer<float> standaloneScratch;
-    std::atomic<int> standaloneDirectOuts { directOutsOff };
+
+    // Standalone routing. The settings are atomics; the active-output list changes only under the
+    // callback lock (suspendProcessing). blockMap is the audio thread's map for the current block.
+    std::atomic<int>  routeMainFirst { 0 };
+    std::atomic<bool> routeDirectOn { false };
+    std::atomic<int>  routeDirectFirst { 2 };
+    std::atomic<int>  routeDirectSignal { 0 };
+    bool mainFirstKnown = false;
+    int legacyDirectOuts = -2;       // a v1.5 "standaloneDirectOuts" value waiting for the device
+    std::array<int, 64> activeOutputs {};
+    int numActiveOutputs = 0;
+    sf2::RoutingMap blockMap {};
+    std::array<std::atomic<float>, sf2::DirectOuts::numChannels> directPeak {};
 
     sf2::DirectOuts directOuts;      // standalone only
 

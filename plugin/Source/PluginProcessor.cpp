@@ -118,10 +118,10 @@ bool SF2AudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) cons
     if (layouts.getMainInputChannels() != 4)
         return false;
 
-    // The standalone app decodes to the layout picked in its Output menu and copies it to however
-    // many outputs the audio device has, so its bus only has to match the device's channel count.
+    // The standalone app decodes to the layout picked in its Output menu and routes it (and the mic
+    // direct outs) to the device's open outputs, so its bus only has to match how many are open.
     if (isStandalone())
-        return layouts.getMainOutputChannels() >= 1 && layouts.getMainOutputChannels() <= sf2::Engine::maxOutputs;
+        return layouts.getMainOutputChannels() >= 1 && layouts.getMainOutputChannels() <= sf2::maxRoutedOutputs;
 
     const auto out = layouts.getMainOutputChannelSet();
     return out == juce::AudioChannelSet::ambisonic (1) || isSpeakerLayout (out);
@@ -409,47 +409,137 @@ void SF2AudioProcessor::render (juce::AudioBuffer<float>& buffer, int start, int
 
 bool SF2AudioProcessor::isMixChannel (int ch) const noexcept
 {
+    return ! isStandalone() || ! blockMap.isDirectChannel (ch);
+}
+
+//==============================================================================
+sf2::RoutingSettings SF2AudioProcessor::getStandaloneRouting() const noexcept
+{
+    sf2::RoutingSettings s;
+    s.mainFirst    = routeMainFirst.load (std::memory_order_relaxed);
+    s.mainChannels = juce::jlimit (1, sf2::Engine::maxOutputs, standaloneLayout.size());
+    s.directOn     = routeDirectOn.load (std::memory_order_relaxed);
+    s.directFirst  = routeDirectFirst.load (std::memory_order_relaxed);
+    return s;
+}
+
+void SF2AudioProcessor::setStandaloneMainFirst (int deviceOutput)
+{
+    mainFirstKnown = true;
+    routeMainFirst.store (juce::jmax (0, deviceOutput));
+    routingChanged();
+}
+
+void SF2AudioProcessor::setStandaloneDirectOuts (bool on, int firstDeviceOutput)
+{
+    routeDirectFirst.store (juce::jmax (0, firstDeviceOutput));
+    routeDirectOn.store (on);
+    routingChanged();
+}
+
+sf2::DirectSignal SF2AudioProcessor::getStandaloneDirectSignal() const noexcept
+{
+    return static_cast<sf2::DirectSignal> (routeDirectSignal.load (std::memory_order_relaxed));
+}
+
+void SF2AudioProcessor::setStandaloneDirectSignal (sf2::DirectSignal signal)
+{
+    routeDirectSignal.store (juce::jlimit (0, 2, static_cast<int> (signal)));
+    routingChanged();
+}
+
+void SF2AudioProcessor::setStandaloneActiveOutputs (const std::vector<int>& deviceOutputs)
+{
+    if (deviceOutputs == getStandaloneActiveOutputs())
+        return;
+
+    // Holds the callback lock, so no block sees half a list.
+    suspendProcessing (true);
+    numActiveOutputs = juce::jmin (static_cast<int> (deviceOutputs.size()), static_cast<int> (activeOutputs.size()));
+    for (int i = 0; i < numActiveOutputs; ++i)
+        activeOutputs[static_cast<std::size_t> (i)] = deviceOutputs[static_cast<std::size_t> (i)];
+    suspendProcessing (false);
+}
+
+std::vector<int> SF2AudioProcessor::getStandaloneActiveOutputs() const
+{
+    return { activeOutputs.begin(), activeOutputs.begin() + numActiveOutputs };
+}
+
+sf2::RoutingMap SF2AudioProcessor::getStandaloneRoutingMap() const
+{
+    return sf2::mapRouting (getStandaloneRouting(), activeOutputs.data(), numActiveOutputs);
+}
+
+int SF2AudioProcessor::getDeviceOutputs() const
+{
     if (! isStandalone())
-        return true;
-
-    const int formatChannels = juce::jmin (standaloneLayout.size(), standaloneScratch.getNumChannels());
-    const int mainSpan = formatChannels == 1 ? 2 : formatChannels;
-    const int directFirst = getStandaloneDirectOutsFirst (standaloneDirectOuts.load (std::memory_order_relaxed));
-    return ! (directFirst >= 0 && ch >= juce::jmax (directFirst, mainSpan) && ch < directFirst + sf2::DirectOuts::numChannels);
+        return getTotalNumOutputChannels();
+    return numActiveOutputs > 0 ? getStandaloneRoutingMap().mainOpen : getTotalNumOutputChannels();
 }
 
-int SF2AudioProcessor::getStandaloneMainSpan() const
+void SF2AudioProcessor::resolveStandaloneRouting (int firstOpenOutput)
 {
-    return standaloneLayout.size() == 1 ? 2 : standaloneLayout.size();
+    const int mainFirst = juce::jmax (0, firstOpenOutput);
+    routeMainFirst.store (mainFirst);
+    mainFirstKnown = true;
+
+    // v1.5 kept the direct outs relative to the main output: 0 = straight after it, n = SF2's
+    // output n + 1. Pin them where they were last heard.
+    if (legacyDirectOuts >= 0)
+    {
+        const int span = getStandaloneRouting().mainSpan();
+        routeDirectFirst.store (mainFirst + (legacyDirectOuts == 0 ? span : legacyDirectOuts));
+        routeDirectOn.store (true);
+    }
+    legacyDirectOuts = -2;
+    routingChanged();
 }
 
-int SF2AudioProcessor::getStandaloneDirectOutsFirst (int setting) const
+float SF2AudioProcessor::takeDirectOutPeak (int index) noexcept
 {
-    if (setting == directOutsAfterMain)
-        return getStandaloneMainSpan();
-    return setting >= 1 ? setting : -1;
+    if (index < 0 || index >= sf2::DirectOuts::numChannels)
+        return 0.0f;
+    return directPeak[static_cast<std::size_t> (index)].exchange (0.0f, std::memory_order_relaxed);
 }
 
-void SF2AudioProcessor::setStandaloneDirectOuts (int setting)
+void SF2AudioProcessor::routingChanged()
 {
-    standaloneDirectOuts.store (juce::jlimit (directOutsOff, sf2::Engine::maxOutputs - 1, setting));
+    if (onStandaloneRoutingChanged)
+        onStandaloneRoutingChanged();
 }
 
 void SF2AudioProcessor::processStandalone (juce::AudioBuffer<float>& buffer, int begin, int length, int numIn, int numOut,
                                            const sf2::EngineParams& params) noexcept
 {
-    // Decode to the chosen layout, then copy it to the device's outputs: mono goes to every
-    // output, other layouts channel by channel (a layout wider than the device loses its extra channels).
-    // Mic direct outs, when on, take four more outputs; where they would overlap the decoded mix
-    // (not counting mono's extra copies) the mix wins.
+    // Decode to the chosen layout, then route it to the device's outputs (sf2/OutputRouting.h):
+    // mono goes to every output of the main window, other layouts channel by channel (a layout
+    // wider than what is open loses its extra channels). The mic direct outs keep their four
+    // outputs; a main channel that wants one of them stays silent.
     const int formatChannels = juce::jmin (standaloneLayout.size(), standaloneScratch.getNumChannels());
     const int chunk = juce::jmax (1, standaloneScratch.getNumSamples());
-    const int mainSpan = formatChannels == 1 ? 2 : formatChannels;
-    const int directFirst = getStandaloneDirectOutsFirst (standaloneDirectOuts.load (std::memory_order_relaxed));
     const int latency = wantedLatency.load (std::memory_order_relaxed);
+    auto settings = getStandaloneRouting();
+    settings.mainChannels = juce::jmax (1, formatChannels);
 
-    auto isDirect = [&] (int ch) { return directFirst >= 0 && ch >= juce::jmax (directFirst, mainSpan)
-                                          && ch < directFirst + sf2::DirectOuts::numChannels; };
+    if (numActiveOutputs == numOut)
+    {
+        blockMap = sf2::mapRouting (settings, activeOutputs.data(), numActiveOutputs);
+    }
+    else
+    {
+        // The device has just changed and the app hasn't passed in its outputs yet: play the main
+        // output from the first open one and hold the direct outs back for now.
+        std::array<int, sf2::maxRoutedOutputs> guess {};
+        const int n = juce::jmin (numOut, sf2::maxRoutedOutputs);
+        for (int i = 0; i < n; ++i)
+            guess[static_cast<std::size_t> (i)] = settings.mainFirst + i;
+        settings.directOn = false;
+        blockMap = sf2::mapRouting (settings, guess.data(), n);
+    }
+
+    const bool mono = formatChannels == 1;
+    const auto directMatrix = sf2::DirectOuts::signalMatrix (getStandaloneDirectSignal(), params);
 
     std::array<const float*, 4> ins {};
     std::array<float*, sf2::Engine::maxOutputs> outs {};
@@ -467,22 +557,35 @@ void SF2AudioProcessor::processStandalone (juce::AudioBuffer<float>& buffer, int
         engine.process (ins.data(), juce::jmin (numIn, 4), outs.data(), formatChannels, len, params);
 
         for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+            buffer.clear (ch, start, len);
+
+        for (int k = 0; k < sf2::RoutingSettings::mainWindow; ++k)
         {
-            const int src = formatChannels == 1 ? 0 : ch;
-            if (ch < numOut && src < formatChannels && ! isDirect (ch))
+            const int ch = blockMap.main[static_cast<std::size_t> (k)];
+            const int src = mono ? 0 : k;
+            if (ch >= 0 && ch < numOut && src < formatChannels)
                 buffer.copyFrom (ch, start, standaloneScratch, src, 0, len);
-            else
-                buffer.clear (ch, start, len);
         }
 
-        if (directFirst >= 0)
+        if (settings.directOn)
         {
             for (int c = 0; c < sf2::DirectOuts::numChannels; ++c)
             {
-                const int ch = directFirst + c;
-                directs[static_cast<std::size_t> (c)] = ch < numOut && isDirect (ch) ? buffer.getWritePointer (ch, start) : nullptr;
+                const int ch = blockMap.direct[static_cast<std::size_t> (c)];
+                directs[static_cast<std::size_t> (c)] = ch >= 0 && ch < numOut ? buffer.getWritePointer (ch, start) : nullptr;
             }
-            directOuts.read (directs.data(), sf2::DirectOuts::numChannels, len, latency);
+            directOuts.read (directs.data(), sf2::DirectOuts::numChannels, len, latency, directMatrix);
+
+            for (int c = 0; c < sf2::DirectOuts::numChannels; ++c)
+                if (const float* d = directs[static_cast<std::size_t> (c)])
+                {
+                    float peak = 0.0f;
+                    for (int i = 0; i < len; ++i)
+                        peak = juce::jmax (peak, std::abs (d[i]));
+                    auto& meter = directPeak[static_cast<std::size_t> (c)];
+                    if (peak > meter.load (std::memory_order_relaxed))
+                        meter.store (peak, std::memory_order_relaxed);
+                }
         }
     }
 }
@@ -493,7 +596,7 @@ void SF2AudioProcessor::timerCallback()
     // controls), so fall back to stereo, or mono on a one-output device.
     if (isStandalone() && prepared)
     {
-        const int outs = getTotalNumOutputChannels();
+        const int outs = getDeviceOutputs();
         if (outs > 0 && standaloneLayout.size() > outs)
             setStandaloneOutput (outs >= 2 ? 1 : 0);
     }
@@ -596,7 +699,18 @@ void SF2AudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     if (isStandalone())
     {
         state.setProperty ("standaloneOutput", getStandaloneOutput(), nullptr);
-        state.setProperty ("standaloneDirectOuts", getStandaloneDirectOuts(), nullptr);
+        if (! mainFirstKnown && legacyDirectOuts >= 0)
+        {
+            state.setProperty ("standaloneDirectOuts", legacyDirectOuts, nullptr);   // not resolved yet: keep it
+        }
+        else
+        {
+            if (mainFirstKnown)
+                state.setProperty ("routeMainFirst", routeMainFirst.load(), nullptr);
+            state.setProperty ("directOutsOn", routeDirectOn.load(), nullptr);
+            state.setProperty ("directOutsFirst", routeDirectFirst.load(), nullptr);
+            state.setProperty ("directOutsSignal", routeDirectSignal.load(), nullptr);
+        }
     }
     state.removeChild (state.getChildWithName ("AB"), nullptr);
     presets.writeState (state);
@@ -618,15 +732,40 @@ void SF2AudioProcessor::setStateInformation (const void* data, int sizeInBytes)
     state.removeProperty ("standaloneOutput", nullptr);
     const auto ab = state.getChildWithName ("AB").createCopy();
     state.removeChild (state.getChildWithName ("AB"), nullptr);
-    // Presets saved before v1.5 have no direct-out setting; they leave the current one alone.
-    const bool hasDirect = state.hasProperty ("standaloneDirectOuts");
-    const int savedDirect = state.getProperty ("standaloneDirectOuts", directOutsOff);
-    state.removeProperty ("standaloneDirectOuts", nullptr);
+    // Standalone routing. States from before v1.5 have none and leave the current one alone; v1.5
+    // kept the direct outs relative to the main output, resolved once the device is known.
+    juce::NamedValueSet routing;
+    for (auto id : { "routeMainFirst", "directOutsOn", "directOutsFirst", "directOutsSignal", "standaloneDirectOuts" })
+    {
+        if (state.hasProperty (id))
+            routing.set (id, state.getProperty (id));
+        state.removeProperty (id, nullptr);
+    }
     apvts.replaceState (state);
     if (savedOutput >= 0)
         setStandaloneOutput (savedOutput);
-    if (isStandalone() && hasDirect)
-        setStandaloneDirectOuts (savedDirect);
+    if (isStandalone() && ! routing.isEmpty())
+    {
+        if (routing.contains ("routeMainFirst"))
+        {
+            routeMainFirst.store (juce::jmax (0, static_cast<int> (routing["routeMainFirst"])));
+            mainFirstKnown = true;
+        }
+        if (routing.contains ("directOutsFirst"))
+        {
+            routeDirectOn.store (static_cast<bool> (routing["directOutsOn"]));
+            routeDirectFirst.store (juce::jmax (0, static_cast<int> (routing["directOutsFirst"])));
+            routeDirectSignal.store (juce::jlimit (0, 2, static_cast<int> (routing["directOutsSignal"])));
+        }
+        else if (routing.contains ("standaloneDirectOuts"))
+        {
+            legacyDirectOuts = routing["standaloneDirectOuts"];
+            routeDirectOn.store (false);
+            if (legacyDirectOuts >= 0)
+                mainFirstKnown = false;   // pinned once the app knows where the main output starts
+        }
+        routingChanged();
+    }
 
     // A/B slots and preset names (v1.5); older states start with B as a copy of A.
     {

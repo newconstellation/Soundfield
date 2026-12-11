@@ -152,3 +152,78 @@ TEST (DirectOuts, CoversTheEngineLatencyInEveryMode)
         EXPECT_GE (d.getMaxDelaySamples(), std::max (shotgunLatency, binauralLatency)) << rate;
     }
 }
+
+TEST (DirectOuts, BFormatSignalIsTheDelayedInputThroughTheInputMatrix)
+{
+    EngineParams p;
+    p.inputFormat = InputFormat::AFormat;
+    p.micModel = MicModel::RodeNTSF1;
+    p.capsuleTrimDb = { 1.0, -2.0, 0.5, 0.0 };
+
+    for (auto signal : { DirectSignal::AmbiX, DirectSignal::FuMa })
+    {
+        const Mat4 m = DirectOuts::signalMatrix (signal, p);
+        const Mat4 want = signal == DirectSignal::AmbiX ? Engine::inputToMicAmbiX (p)
+                                                        : multiply (ambiXToFuMa(), Engine::inputToMicAmbiX (p));
+        EXPECT_EQ (m, want);
+
+        DirectOuts d;
+        d.prepare (48000.0, 256);
+        const auto in = noise (2000, 5);
+        const int delay = 77, n = static_cast<int> (in[0].size());
+        std::array<std::vector<float>, 4> out;
+        for (auto& ch : out)
+            ch.assign (static_cast<std::size_t> (n), 0.0f);
+        for (int start = 0; start < n; start += 200)
+        {
+            const int len = std::min (200, n - start);
+            std::array<const float*, 4> ins {};
+            std::array<float*, 4> outs {};
+            for (std::size_t c = 0; c < 4; ++c)
+            {
+                ins[c] = in[c].data() + start;
+                outs[c] = out[c].data() + start;
+            }
+            d.write (ins.data(), 4, len);
+            d.read (outs.data(), 4, len, delay, m);
+        }
+
+        for (std::size_t o = 0; o < 4; ++o)
+            for (int i = 0; i < n; ++i)
+            {
+                double y = 0.0;
+                if (i >= delay)
+                    for (std::size_t c = 0; c < 4; ++c)
+                        y += m[o][c] * in[c][static_cast<std::size_t> (i - delay)];
+                ASSERT_NEAR (out[o][static_cast<std::size_t> (i)], y, 1.0e-5) << "out " << o << " i " << i;
+            }
+    }
+    EXPECT_EQ (DirectOuts::signalMatrix (DirectSignal::Raw, p), identity4());
+}
+
+TEST (DirectOuts, MatrixChangesGlideAcrossOneBlockAndMissingOutputsAreSkipped)
+{
+    DirectOuts d;
+    d.prepare (48000.0, 64);
+    std::array<std::vector<float>, 4> in;
+    for (auto& ch : in)
+        ch.assign (64, 1.0f);
+    std::array<const float*, 4> ins { in[0].data(), in[1].data(), in[2].data(), in[3].data() };
+    std::vector<float> out0 (64, 0.0f), out2 (64, 0.0f);
+    std::array<float*, 4> outs { out0.data(), nullptr, out2.data(), nullptr };
+
+    Mat4 half {};
+    half[0] = { 0.5, 0.5, 0.0, 0.0 };     // out 1 = mean of inputs 1 and 2
+    half[2] = { 0.0, 0.0, 0.0, 2.0 };     // out 3 = twice input 4
+
+    d.write (ins.data(), 4, 64);
+    d.read (outs.data(), 4, 64, 0, identity4());
+    d.write (ins.data(), 4, 64);
+    d.read (outs.data(), 4, 64, 0, half);
+    // Out 1 stays at 1 (identity row 1 gives 1, the new row gives 1); out 3 glides from 1 to 2.
+    EXPECT_NEAR (out0.front(), 1.0f, 1.0e-6);
+    EXPECT_NEAR (out0.back(), 1.0f, 1.0e-6);
+    EXPECT_GT (out2.front(), 1.0f);
+    EXPECT_LT (out2.front(), 1.1f);
+    EXPECT_NEAR (out2.back(), 2.0f, 1.0e-6);
+}
