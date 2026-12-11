@@ -29,6 +29,7 @@ namespace colour
     inline const juce::Colour levelOk    { 0xff4fb286 };
     inline const juce::Colour levelHot   { 0xffe8c547 };
     inline const juce::Colour levelClip  { 0xffef5a4c };
+    inline const juce::Colour direct     { 0xff4fc1c9 };   // the standalone app's mic direct outs
 } // namespace colour
 
 namespace space

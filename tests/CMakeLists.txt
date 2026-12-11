@@ -17,6 +17,7 @@ add_executable(sf2dsp_tests
     ShotgunTests.cpp
     LimiterTests.cpp
     DirectOutsTests.cpp
+    OutputRoutingTests.cpp
 )
 target_link_libraries(sf2dsp_tests PRIVATE sf2dsp GTest::gtest_main)
 

@@ -6,6 +6,7 @@ add_library(sf2dsp STATIC
     src/Engine.cpp
     src/Fft.cpp
     src/MicProfiles.cpp
+    src/OutputRouting.cpp
     src/Shotgun.cpp
     src/SoundFieldMap.cpp
     src/SpacedPair.cpp

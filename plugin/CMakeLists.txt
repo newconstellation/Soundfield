@@ -49,7 +49,8 @@ if(TARGET SF2_Standalone)
     target_sources(SF2_Standalone PRIVATE
         Source/standalone/StandaloneApp.cpp
         Source/standalone/ControlCommands.cpp
-        Source/standalone/DeviceBar.cpp)
+        Source/standalone/DeviceBar.cpp
+        Source/standalone/Routing.cpp)
     if(APPLE)
         target_sources(SF2_Standalone PRIVATE Source/standalone/MicPermission_mac.mm)
         target_link_libraries(SF2_Standalone PRIVATE "-framework AVFoundation")

@@ -370,45 +370,166 @@ TEST (MicDirectOuts, PluginHasOnlyTheMainOutputBus)
     EXPECT_EQ (proc->getBusCount (true), 1);
 }
 
-TEST (MicDirectOuts, StandaloneRoutesRawInputsAfterTheMainOutput)
+namespace
+{
+std::unique_ptr<SF2AudioProcessor> makeStandalone (int outputs)
 {
     juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Standalone);
     auto proc = makeProcessor();
     juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
-    ASSERT_TRUE (proc->isStandalone());
-
     auto layout = proc->getBusesLayout();
-    layout.outputBuses.getReference (0) = juce::AudioChannelSet::discreteChannels (8);
-    ASSERT_TRUE (proc->setBusesLayout (layout));
+    layout.outputBuses.getReference (0) = juce::AudioChannelSet::discreteChannels (outputs);
+    EXPECT_TRUE (proc->setBusesLayout (layout));
+    return proc;
+}
 
-    set (*proc, p::limiterOn, 1.0f);                         // latency to line up with
-    proc->prepareToPlay (48000.0, 256);
-    proc->setStandaloneDirectOuts (SF2AudioProcessor::directOutsAfterMain);   // stereo: outs 3-6
-
+/** Runs a few blocks of DC (0.01 * channel number on each input) and returns the last one. */
+juce::AudioBuffer<float> runDc (SF2AudioProcessor& proc, int outputs)
+{
     juce::MidiBuffer midi;
-    juce::AudioBuffer<float> buf (8, 256);
-    auto fill = [&]
+    juce::AudioBuffer<float> buf (juce::jmax (4, outputs), 256);
+    for (int block = 0; block < 8; ++block)
     {
         buf.clear();
         for (int c = 0; c < 4; ++c)
             for (int i = 0; i < 256; ++i)
                 buf.setSample (c, i, 0.01f * static_cast<float> (c + 1));
-    };
-    for (int block = 0; block < 8; ++block)
-    {
-        fill();
-        proc->processBlock (buf, midi);
+        proc.processBlock (buf, midi);
     }
+    return buf;
+}
+
+std::vector<int> outputsFrom (int first, int count)
+{
+    std::vector<int> v;
+    for (int i = 0; i < count; ++i)
+        v.push_back (first + i);
+    return v;
+}
+} // namespace
+
+TEST (MicDirectOuts, StandaloneRoutesRawInputsToPinnedDeviceOutputs)
+{
+    auto proc = makeStandalone (8);
+    ASSERT_TRUE (proc->isStandalone());
+
+    set (*proc, p::limiterOn, 1.0f);                         // latency to line up with
+    proc->prepareToPlay (48000.0, 256);
+    proc->setStandaloneActiveOutputs (outputsFrom (0, 8));
+    proc->setStandaloneMainFirst (0);
+    proc->setStandaloneDirectOuts (true, 2);                 // stereo on 1-2, directs on 3-6
+
+    const auto buf = runDc (*proc, 8);
     for (int c = 0; c < 4; ++c)
         EXPECT_NEAR (buf.getSample (2 + c, 200), 0.01f * static_cast<float> (c + 1), 1.0e-7f) << "direct " << c;
     EXPECT_EQ (buf.getMagnitude (6, 0, 256), 0.0f);
     EXPECT_EQ (buf.getMagnitude (7, 0, 256), 0.0f);
     EXPECT_GT (buf.getMagnitude (0, 0, 256), 0.0f);
+    for (int c = 0; c < 4; ++c)
+        EXPECT_GT (proc->takeDirectOutPeak (c), 0.0f);
 
-    // Saved with the app state; an older state without it leaves the setting alone.
-    proc->setStandaloneDirectOuts (5);
+    // Saved with the app state and restored.
+    proc->setStandaloneDirectOuts (true, 4);
+    proc->setStandaloneDirectSignal (sf2::DirectSignal::FuMa);
     const auto saved = stateOf (*proc);
-    proc->setStandaloneDirectOuts (SF2AudioProcessor::directOutsOff);
+    proc->setStandaloneDirectOuts (false, 0);
+    proc->setStandaloneDirectSignal (sf2::DirectSignal::Raw);
     proc->setStateInformation (saved.getData(), static_cast<int> (saved.getSize()));
-    EXPECT_EQ (proc->getStandaloneDirectOuts(), 5);
+    EXPECT_TRUE (proc->getStandaloneRouting().directOn);
+    EXPECT_EQ (proc->getStandaloneRouting().directFirst, 4);
+    EXPECT_EQ (proc->getStandaloneDirectSignal(), sf2::DirectSignal::FuMa);
+    EXPECT_FALSE (proc->standaloneRoutingNeedsDevice());
+}
+
+TEST (MicDirectOuts, DeviceOutputsMapThroughTheOpenOnes)
+{
+    // Directs on device Out 1-4, main on Out 9-10; the device has opened just those six, so the
+    // buffer is [Out 1, 2, 3, 4, 9, 10].
+    auto proc = makeStandalone (6);
+    proc->prepareToPlay (48000.0, 256);
+    std::vector<int> open { 0, 1, 2, 3, 8, 9 };
+    proc->setStandaloneActiveOutputs (open);
+    proc->setStandaloneMainFirst (8);
+    proc->setStandaloneDirectOuts (true, 0);
+
+    const auto buf = runDc (*proc, 6);
+    for (int c = 0; c < 4; ++c)
+        EXPECT_NEAR (buf.getSample (c, 200), 0.01f * static_cast<float> (c + 1), 1.0e-7f) << "direct " << c;
+    EXPECT_GT (buf.getMagnitude (4, 0, 256), 0.0f);
+    EXPECT_GT (buf.getMagnitude (5, 0, 256), 0.0f);
+    EXPECT_EQ (proc->getDeviceOutputs(), 2);   // only Out 9-10 are open from the main output's first
+}
+
+TEST (MicDirectOuts, OnAClashTheDirectOutsWin)
+{
+    auto proc = makeStandalone (4);
+    proc->prepareToPlay (48000.0, 256);
+    proc->setStandaloneActiveOutputs (outputsFrom (0, 4));
+    proc->setStandaloneMainFirst (0);
+    proc->setStandaloneDirectOuts (true, 1);                 // Out 2-5: R is held, Out 5 isn't open
+
+    const auto map = proc->getStandaloneRoutingMap();
+    EXPECT_TRUE (map.anyClash);
+    EXPECT_TRUE (map.directMissing);
+
+    const auto buf = runDc (*proc, 4);
+    EXPECT_GT (buf.getMagnitude (0, 0, 256), 0.0f);          // L still plays
+    for (int c = 0; c < 3; ++c)
+        EXPECT_NEAR (buf.getSample (1 + c, 200), 0.01f * static_cast<float> (c + 1), 1.0e-7f) << "direct " << c;
+}
+
+TEST (MicDirectOuts, BFormatSignalIsTheMicFrameConversion)
+{
+    auto proc = makeStandalone (6);
+    proc->prepareToPlay (48000.0, 256);
+    proc->setStandaloneActiveOutputs (outputsFrom (0, 6));
+    proc->setStandaloneMainFirst (0);
+    proc->setStandaloneDirectOuts (true, 2);
+    proc->setStandaloneDirectSignal (sf2::DirectSignal::AmbiX);
+
+    const auto buf = runDc (*proc, 6);
+    sf2::EngineParams params;   // defaults: A-format, NT-SF1, no trims
+    const auto m = sf2::Engine::inputToMicAmbiX (params);
+    for (std::size_t o = 0; o < 4; ++o)
+    {
+        double want = 0.0;
+        for (std::size_t c = 0; c < 4; ++c)
+            want += m[o][c] * 0.01 * static_cast<double> (c + 1);
+        EXPECT_NEAR (buf.getSample (2 + static_cast<int> (o), 200), want, 1.0e-6) << "ambix " << o;
+    }
+}
+
+TEST (MicDirectOuts, BeforeTheAppPassesInTheOutputsTheDirectsWait)
+{
+    auto proc = makeStandalone (6);
+    proc->prepareToPlay (48000.0, 256);
+    proc->setStandaloneMainFirst (0);
+    proc->setStandaloneDirectOuts (true, 2);                 // no active outputs passed in
+
+    const auto buf = runDc (*proc, 6);
+    EXPECT_GT (buf.getMagnitude (0, 0, 256), 0.0f);
+    for (int ch = 2; ch < 6; ++ch)
+        EXPECT_EQ (buf.getMagnitude (ch, 0, 256), 0.0f) << ch;
+}
+
+TEST (MicDirectOuts, Version15SettingsArePinnedWhereTheyWere)
+{
+    auto proc = makeStandalone (8);
+    proc->prepareToPlay (48000.0, 256);
+
+    // A v1.5 app state: direct outs "after the main output" (stereo), no main-output position.
+    auto state = proc->apvts.copyState();
+    state.setProperty ("standaloneDirectOuts", 0, nullptr);
+    juce::MemoryBlock block;
+    if (auto xml = state.createXml())
+        juce::AudioProcessor::copyXmlToBinary (*xml, block);
+    proc->setStateInformation (block.getData(), static_cast<int> (block.getSize()));
+
+    EXPECT_TRUE (proc->standaloneRoutingNeedsDevice());
+    proc->resolveStandaloneRouting (2);                      // the device had Out 3 up open
+    EXPECT_FALSE (proc->standaloneRoutingNeedsDevice());
+    const auto s = proc->getStandaloneRouting();
+    EXPECT_EQ (s.mainFirst, 2);
+    EXPECT_TRUE (s.directOn);
+    EXPECT_EQ (s.directFirst, 4);                            // Out 5-8, straight after Out 3-4
 }

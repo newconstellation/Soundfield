@@ -1,8 +1,10 @@
 #include "DeviceBar.h"
 #include "MicPermission.h"
 #include "../Look.h"
+#include "../PluginProcessor.h"
 
 #include <sf2/Engine.h>
+#include <sf2/OutputRouting.h>
 
 namespace sf2app
 {
@@ -34,8 +36,9 @@ juce::String applySetup (juce::AudioDeviceManager& dm, const juce::AudioDeviceMa
 } // namespace
 
 //==============================================================================
-DeviceBar::DeviceBar (juce::AudioDeviceManager& dm, juce::Value muteInput, std::function<void()> showSettings)
-    : devices (dm), mute (muteInput)
+DeviceBar::DeviceBar (juce::AudioDeviceManager& dm, SF2AudioProcessor* p, juce::Value muteInput,
+                      std::function<void()> showSettings, std::function<void()> showRouting)
+    : devices (dm), processor (p), mute (muteInput), routingButton (p)
 {
     setOpaque (true);
 
@@ -54,8 +57,14 @@ DeviceBar::DeviceBar (juce::AudioDeviceManager& dm, juce::Value muteInput, std::
     outputDevice.onChange = [this] { selectDevice (devices, false, outputDevice.getText()); };
 
     outputChannels.setTitle ("Output channels");
-    outputChannels.setTooltip ("The first output SF2 plays to. The output format's channels follow in order");
-    outputChannels.onChange = [this] { selectOutputs (devices, outputChannels.getSelectedId() - 1); };
+    outputChannels.setTooltip ("The outputs the main output plays on. Mic direct outs: Routing");
+    outputChannels.onChange = [this]
+    {
+        if (processor != nullptr && outputChannels.getSelectedId() > 0)
+            processor->setStandaloneMainFirst (outputChannels.getSelectedId() - 1);
+    };
+
+    routingButton.onClick = std::move (showRouting);
 
     muteButton.setClickingTogglesState (true);
     muteButton.getToggleStateValue().referTo (mute);
@@ -75,13 +84,13 @@ DeviceBar::DeviceBar (juce::AudioDeviceManager& dm, juce::Value muteInput, std::
     fixButton.onClick = [] { mic::openPrivacySettings(); };
 
     for (auto* c : std::initializer_list<juce::Component*> { &inputDevice, &inputChannels, &outputDevice,
-                                                              &outputChannels, &muteButton, &settingsButton })
+                                                              &outputChannels, &muteButton, &settingsButton, &routingButton })
         addAndMakeVisible (c);
     addChildComponent (fixButton);
 
     devices.addChangeListener (this);
     refresh();
-    startTimer (1000);
+    startTimer (500);
 }
 
 DeviceBar::~DeviceBar()
@@ -125,17 +134,6 @@ void DeviceBar::selectInputs (juce::AudioDeviceManager& dm, int first)
     setup.useDefaultInputChannels = false;
     setup.inputChannels.clear();
     setup.inputChannels.setRange (first, inputsNeeded, true);
-    applySetup (dm, setup);
-}
-
-void DeviceBar::selectOutputs (juce::AudioDeviceManager& dm, int first)
-{
-    if (first < 0)
-        return;
-    auto setup = dm.getAudioDeviceSetup();
-    setup.useDefaultOutputChannels = false;
-    setup.outputChannels.clear();
-    setup.outputChannels.setRange (first, sf2::Engine::maxOutputs, true);
     applySetup (dm, setup);
 }
 
@@ -188,20 +186,40 @@ void DeviceBar::refresh()
     }
     inputChannels.setEnabled (numIns > inputsNeeded);
 
-    // Output choices: the first output; the format's channels follow from there.
-    outputChannels.clear (juce::dontSendNotification);
-    const int numOuts = device != nullptr ? device->getOutputChannelNames().size() : 0;
-    for (int first = 0; first < numOuts; ++first)
-        outputChannels.addItem (channelRange ("Out", first, juce::jmin (numOuts, first + sf2::Engine::maxOutputs) - 1), first + 1);
-    if (numOuts > 0)
-        outputChannels.setSelectedId (firstActive (device->getActiveOutputChannels()) + 1, juce::dontSendNotification);
-    outputChannels.setEnabled (numOuts > 1);
+    // Output choices: where the main output starts; the format's channels follow from there.
+    numOutputChoices = device != nullptr ? device->getOutputChannelNames().size() : 0;
+    outputSpan = -1;
+    refreshOutputChoices();
 
     updateStatus();
 }
 
+void DeviceBar::refreshOutputChoices()
+{
+    const int span = processor != nullptr ? processor->getStandaloneRouting().mainSpan() : sf2::Engine::maxOutputs;
+    const int first = processor != nullptr ? processor->getStandaloneRouting().mainFirst
+                                           : firstActive (devices.getCurrentAudioDevice() != nullptr
+                                                              ? devices.getCurrentAudioDevice()->getActiveOutputChannels()
+                                                              : juce::BigInteger());
+    if (outputChannels.isPopupActive())
+        return;
+
+    if (span != outputSpan)
+    {
+        outputSpan = span;
+        outputChannels.clear (juce::dontSendNotification);
+        for (int f = 0; f < numOutputChoices; ++f)
+            outputChannels.addItem (channelRange ("Out", f, juce::jmin (numOutputChoices, f + span) - 1), f + 1);
+        outputChannels.setEnabled (numOutputChoices > 1);
+    }
+    if (numOutputChoices > 0 && outputChannels.getSelectedId() != first + 1)
+        outputChannels.setSelectedId (first + 1, juce::dontSendNotification);
+}
+
 void DeviceBar::updateStatus()
 {
+    refreshOutputChoices();
+
     auto* device = devices.getCurrentAudioDevice();
     juce::String newStatus, newWarning, tip;
 
@@ -270,20 +288,28 @@ void DeviceBar::resized()
     r.removeFromTop (1);
     r = r.withSizeKeepingCentre (r.getWidth(), controlHeight);
 
-    // Right: settings, mute, then the status (or a warning) in what's left.
+    // Right: settings, mute, routing, then the status (or a warning) in what's left.
     settingsButton.setBounds (r.removeFromRight (128));
     r.removeFromRight (space::small);
     muteButton.setBounds (r.removeFromRight (100));
+    r.removeFromRight (space::small);
+    routingButton.setBounds (r.removeFromRight (164));
     r.removeFromRight (space::large);
 
-    const int statusWidth = fixButton.isVisible() ? 150 : (warning.isNotEmpty() ? 150 : 110);
+    const int headingWidth = 52, channelsWidth = 84, gap = 24;
+    const int leftFixed = 2 * (headingWidth + channelsWidth + space::unit) + gap;
+
+    // The sample-rate readout gives way first on a narrow window (it is also the strip's tooltip).
+    int statusWidth = fixButton.isVisible() ? 150 : (warning.isNotEmpty() ? 150 : 110);
+    if (r.getWidth() - statusWidth - space::large - leftFixed < 2 * 120 && ! fixButton.isVisible() && warning.isEmpty())
+        statusWidth = 0;
     statusArea = r.removeFromRight (statusWidth);
     fixButton.setBounds (statusArea);
-    r.removeFromRight (space::large);
+    if (statusWidth > 0)
+        r.removeFromRight (space::large);
 
     // Left: input then output, each a heading, a device and a channel range.
-    const int headingWidth = 52, channelsWidth = 84, gap = 24;
-    const int deviceWidth = juce::jlimit (120, 280, (r.getWidth() - 2 * (headingWidth + channelsWidth + space::unit) - gap) / 2);
+    const int deviceWidth = juce::jlimit (110, 280, (r.getWidth() - leftFixed) / 2);
 
     auto side = [&] (juce::Rectangle<int>& heading, juce::ComboBox& device, juce::ComboBox& channels)
     {
@@ -304,11 +330,11 @@ class SettingsContent final : public juce::Component
 {
 public:
     explicit SettingsContent (juce::AudioDeviceManager& dm)
-        : selector (dm, 0, DeviceBar::inputsNeeded, 0, sf2::Engine::maxOutputs, false, false, false, false)
+        : selector (dm, 0, DeviceBar::inputsNeeded, 0, sf2::maxRoutedOutputs, false, false, false, false)
     {
         addAndMakeVisible (selector);
         note.setText ("SF2 reads four inputs: the mic's capsules (A-format) or W, X, Y, Z (B-format). "
-                      "Its output format is chosen in the Output panel; its channels play from the first active output.",
+                      "Which outputs SF2 plays on (the main output and the mic direct outs) is set in Audio > Routing.",
                       juce::dontSendNotification);
         note.setColour (juce::Label::textColourId, colour::dim);
         note.setFont (uiFont (12.0f));
