@@ -289,9 +289,10 @@ def build(out_path: Path) -> None:
             icon, strip = f"Images/dial{i}.png", f"Images/strip{i}.png"
             files[f"{folder}/{icon}"] = dial_icon(name)
             files[f"{folder}/{strip}"] = dial_strip(name, turn, press)
-            # Dial Hotkey slots, in the order the Stream Deck app lists them:
-            # Press / Tap, Rotate Clockwise, Rotate Counterclockwise, (touch strip, unused).
-            action = hotkey_action(name, [hotkey(*push), hotkey(*cw), hotkey(*ccw), no_hotkey()], None)
+            # Dial Hotkey slots: Rotate Counterclockwise, Rotate Clockwise, Press, (touch strip, unused).
+            # Confirmed on J Rock's Stream Deck + (11 Dec 2026): with [press, cw, ccw] turning left
+            # reset and pressing stepped down, so slots 0 and 2 are counterclockwise and press.
+            action = hotkey_action(name, [hotkey(*ccw), hotkey(*cw), hotkey(*push), no_hotkey()], None)
             action["Encoder"] = {"Icon": icon, "background": strip}
             encoders[f"{i},0"] = action
 
