@@ -55,7 +55,9 @@ Ableton MIDI Map, Reaper Learn, ...) works with the plug-in.
 | Previous / next preset | ⌃⌥9 / ⌃⌥0 |
 | Save preset | ⌘S |
 
-The third page, **SF2 A/B**, has the compare and preset keys; its first dial steps through presets
+The main page has a **Switch A/B** key (second row, first key), so comparing is one press away.
+The third page, **SF2 A/B**, has the other compare and preset keys (and Next input format, which
+moved there to make room); its first dial steps through presets
 and its press switches A/B, and the other dials repeat gain, polar pattern and stereo angle for
 level-matching and tweaking while you compare.
 
