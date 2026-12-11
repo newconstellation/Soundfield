@@ -77,7 +77,7 @@ PAGES = [
             ("Mounting", "Inverted",  ("2", CTRL_OPT)),
             ("Mounting", "End-fire",  ("3", CTRL_OPT)),
             ("Mode",     "Live / Studio", ("6", CTRL_OPT)),
-            ("Input",    "Next format",   ("4", CTRL_OPT)),
+            ("Compare",  "Switch A/B",    ("m", CTRL_OPT)),
             ("Output",   "Next format",   ("5", CTRL_OPT)),
             ("Output",   "Limiter",       ("7", CTRL_OPT)),
             ("Page",     "More", "next"),
@@ -112,7 +112,7 @@ PAGES = [
     {
         "name": "SF2 A/B",
         KEYS: [
-            ("Compare", "Switch A/B",    ("m", CTRL_OPT)),
+            ("Input",   "Next format",   ("4", CTRL_OPT)),
             ("Compare", "A",             ("a", CTRL_OPT_CMD)),
             ("Compare", "B",             ("b", CTRL_OPT_CMD)),
             ("Compare", "Copy to other", ("c", CTRL_OPT_CMD)),
