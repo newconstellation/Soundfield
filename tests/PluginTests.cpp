@@ -533,3 +533,37 @@ TEST (MicDirectOuts, Version15SettingsArePinnedWhereTheyWere)
     EXPECT_TRUE (s.directOn);
     EXPECT_EQ (s.directFirst, 4);                            // Out 5-8, straight after Out 3-4
 }
+
+TEST (MicDirectOuts, DirectOutsOnTheirOwnDeviceUseItsOutputNumbers)
+{
+    // A combined device: Dante (64 outputs) first, then SoundWire (2). Direct outs on Dante Out 1-4,
+    // main output on SoundWire Out 1-2, which is combined output 65-66.
+    auto proc = makeStandalone (6);
+    proc->prepareToPlay (48000.0, 256);
+    proc->setStandaloneMainFirst (0);
+    proc->setStandaloneDirectOuts (true, 0);
+    proc->setStandaloneDeviceOffsets (64, 0);
+    proc->setStandaloneActiveOutputs (sf2::wantedOutputs (proc->getStandaloneDeviceRouting(), 66));
+    EXPECT_EQ (proc->getStandaloneActiveOutputs(), (std::vector<int> { 0, 1, 2, 3, 64, 65 }));
+
+    const auto map = proc->getStandaloneRoutingMap();
+    EXPECT_FALSE (map.anyClash);       // Out 1 on each device is a different output
+    EXPECT_EQ (proc->getStandaloneRouting().mainFirst, 0);   // shown on the device's own numbers
+
+    const auto buf = runDc (*proc, 6);
+    for (int c = 0; c < 4; ++c)
+        EXPECT_NEAR (buf.getSample (c, 200), 0.01f * static_cast<float> (c + 1), 1.0e-7f) << "direct " << c;
+    EXPECT_GT (buf.getMagnitude (4, 0, 256), 0.0f);
+    EXPECT_GT (buf.getMagnitude (5, 0, 256), 0.0f);
+
+    // The chosen devices are saved with the app state.
+    proc->setStandaloneDirectDevice ("Dante Virtual Soundcard");
+    proc->setStandaloneDevices ("Dante Virtual Soundcard", "SoundWire", false);
+    const auto saved = stateOf (*proc);
+    proc->setStandaloneDirectDevice ({});
+    proc->setStandaloneDevices ({}, {}, false);
+    proc->setStateInformation (saved.getData(), static_cast<int> (saved.getSize()));
+    EXPECT_EQ (proc->getStandaloneDirectDevice(), "Dante Virtual Soundcard");
+    EXPECT_EQ (proc->getStandaloneMainDevice(), "SoundWire");
+    EXPECT_EQ (proc->getStandaloneInputDevice(), "Dante Virtual Soundcard");
+}

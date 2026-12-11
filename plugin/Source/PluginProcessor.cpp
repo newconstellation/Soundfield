@@ -423,6 +423,38 @@ sf2::RoutingSettings SF2AudioProcessor::getStandaloneRouting() const noexcept
     return s;
 }
 
+sf2::RoutingSettings SF2AudioProcessor::getStandaloneDeviceRouting() const noexcept
+{
+    auto s = getStandaloneRouting();
+    s.mainFirst   += routeMainOffset.load (std::memory_order_relaxed);
+    s.directFirst += routeDirectOffset.load (std::memory_order_relaxed);
+    return s;
+}
+
+void SF2AudioProcessor::setStandaloneDeviceOffsets (int mainOffset, int directOffset) noexcept
+{
+    routeMainOffset.store (juce::jmax (0, mainOffset));
+    routeDirectOffset.store (juce::jmax (0, directOffset));
+}
+
+void SF2AudioProcessor::setStandaloneDirectDevice (const juce::String& name)
+{
+    if (name == directDevice)
+        return;
+    directDevice = name;
+    routingChanged();
+}
+
+void SF2AudioProcessor::setStandaloneDevices (const juce::String& input, const juce::String& main, bool notify)
+{
+    if (input == inputDevice && main == mainDevice)
+        return;
+    inputDevice = input;
+    mainDevice = main;
+    if (notify)
+        routingChanged();
+}
+
 void SF2AudioProcessor::setStandaloneMainFirst (int deviceOutput)
 {
     mainFirstKnown = true;
@@ -468,7 +500,7 @@ std::vector<int> SF2AudioProcessor::getStandaloneActiveOutputs() const
 
 sf2::RoutingMap SF2AudioProcessor::getStandaloneRoutingMap() const
 {
-    return sf2::mapRouting (getStandaloneRouting(), activeOutputs.data(), numActiveOutputs);
+    return sf2::mapRouting (getStandaloneDeviceRouting(), activeOutputs.data(), numActiveOutputs);
 }
 
 int SF2AudioProcessor::getDeviceOutputs() const
@@ -519,7 +551,7 @@ void SF2AudioProcessor::processStandalone (juce::AudioBuffer<float>& buffer, int
     const int formatChannels = juce::jmin (standaloneLayout.size(), standaloneScratch.getNumChannels());
     const int chunk = juce::jmax (1, standaloneScratch.getNumSamples());
     const int latency = wantedLatency.load (std::memory_order_relaxed);
-    auto settings = getStandaloneRouting();
+    auto settings = getStandaloneDeviceRouting();
     settings.mainChannels = juce::jmax (1, formatChannels);
 
     if (numActiveOutputs == numOut)
@@ -711,6 +743,9 @@ void SF2AudioProcessor::getStateInformation (juce::MemoryBlock& destData)
             state.setProperty ("directOutsFirst", routeDirectFirst.load(), nullptr);
             state.setProperty ("directOutsSignal", routeDirectSignal.load(), nullptr);
         }
+        state.setProperty ("directOutsDevice", directDevice, nullptr);
+        state.setProperty ("inputDevice", inputDevice, nullptr);
+        state.setProperty ("mainDevice", mainDevice, nullptr);
     }
     state.removeChild (state.getChildWithName ("AB"), nullptr);
     presets.writeState (state);
@@ -735,7 +770,8 @@ void SF2AudioProcessor::setStateInformation (const void* data, int sizeInBytes)
     // Standalone routing. States from before v1.5 have none and leave the current one alone; v1.5
     // kept the direct outs relative to the main output, resolved once the device is known.
     juce::NamedValueSet routing;
-    for (auto id : { "routeMainFirst", "directOutsOn", "directOutsFirst", "directOutsSignal", "standaloneDirectOuts" })
+    for (auto id : { "routeMainFirst", "directOutsOn", "directOutsFirst", "directOutsSignal", "standaloneDirectOuts",
+                     "directOutsDevice", "inputDevice", "mainDevice" })
     {
         if (state.hasProperty (id))
             routing.set (id, state.getProperty (id));
@@ -746,6 +782,12 @@ void SF2AudioProcessor::setStateInformation (const void* data, int sizeInBytes)
         setStandaloneOutput (savedOutput);
     if (isStandalone() && ! routing.isEmpty())
     {
+        if (routing.contains ("directOutsDevice"))
+        {
+            directDevice = routing["directOutsDevice"].toString();
+            inputDevice  = routing["inputDevice"].toString();
+            mainDevice   = routing["mainDevice"].toString();
+        }
         if (routing.contains ("routeMainFirst"))
         {
             routeMainFirst.store (juce::jmax (0, static_cast<int> (routing["routeMainFirst"])));

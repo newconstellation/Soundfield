@@ -47,7 +47,7 @@ public:
         : holder (h),
           lookAndFeel (look),
           routing (makeController (h)),
-          bar (h.deviceManager, sf2Processor(), h.getMuteInputValue(),
+          bar (h.deviceManager, sf2Processor(), routing.get(), h.getMuteInputValue(),
                [this] { showAudioSettings (holder.deviceManager, lookAndFeel); },
                [this] { openRouting(); })
     {
@@ -66,9 +66,11 @@ public:
 
     void openRouting()
     {
-        if (auto* p = sf2Processor())
-            showRouting (holder.deviceManager, *p, lookAndFeel, routingWindow);
+        if (auto* p = sf2Processor(); p != nullptr && routing != nullptr)
+            showRouting (*routing, *p, lookAndFeel, routingWindow);
     }
+
+    RoutingController* getRouting() const noexcept { return routing.get(); }
 
     void createEditor()
     {
@@ -353,7 +355,10 @@ public:
             case command::directOuts:
                 if (auto* p = sf2Processor())
                 {
-                    setDirectOutsFromMenu (*p, holder->deviceManager, ! p->getStandaloneRouting().directOn);
+                    auto* content = dynamic_cast<AppContent*> (getContentComponent());
+                    if (content == nullptr || content->getRouting() == nullptr)
+                        return false;
+                    setDirectOutsFromMenu (*p, *content->getRouting(), ! p->getStandaloneRouting().directOn);
                     commands.commandStatusChanged();
                     return true;
                 }
