@@ -1,4 +1,5 @@
 #include "Routing.h"
+#include "CombinedDevice.h"
 #include "DeviceBar.h"
 #include "../Look.h"
 #include "../Parameters.h"
@@ -64,31 +65,35 @@ std::array<DirectName, four> directNames (const SF2AudioProcessor& p)
 
 int firstActive (const juce::BigInteger& bits) { return juce::jmax (0, bits.findNextSetBit (0)); }
 
-int deviceOutputCount (juce::AudioDeviceManager& dm)
-{
-    if (auto* device = dm.getCurrentAudioDevice())
-        return device->getOutputChannelNames().size();
-    return 0;
-}
+} // namespace
 
 /** Turns the direct outs on or off. Turning them on where they would clash or have no outputs
     moves them to the nearest free run of four first. */
-void setDirectOuts (SF2AudioProcessor& p, juce::AudioDeviceManager& dm, bool on)
+static void setDirectOuts (SF2AudioProcessor& p, const RoutingController& routing, bool on)
 {
     auto s = p.getStandaloneRouting();
     int first = s.directFirst;
     if (on && ! s.directOn)
     {
-        const int outs = deviceOutputCount (dm);
-        const bool fits = first + four <= outs;
-        const bool clashes = first < s.mainFirst + s.mainSpan() && first + four > s.mainFirst;
-        if (! fits || clashes)
-            if (const int suggested = sf2::suggestDirectFirst (s, outs); suggested >= 0)
-                first = suggested;
+        const auto& layout = routing.getLayout();
+        const bool ownDevice = p.getStandaloneDirectDevice().isNotEmpty() && RoutingController::canUseSecondDevice();
+        if (ownDevice)
+        {
+            if (first + four > layout.directOutputs)
+                first = 0;
+        }
+        else
+        {
+            const int outs = layout.mainOutputs;
+            const bool fits = first + four <= outs;
+            const bool clashes = first < s.mainFirst + s.mainSpan() && first + four > s.mainFirst;
+            if (! fits || clashes)
+                if (const int suggested = sf2::suggestDirectFirst (s, outs); suggested >= 0)
+                    first = suggested;
+        }
     }
     p.setStandaloneDirectOuts (on, first);
 }
-} // namespace
 
 juce::String outputRange (int first, int count)
 {
@@ -102,8 +107,6 @@ RoutingController::RoutingController (juce::AudioDeviceManager& dm, SF2AudioProc
 {
     processor.onStandaloneRoutingChanged = [this] { apply(); };
     devices.addChangeListener (this);
-    if (devices.getCurrentAudioDevice() != nullptr)
-        lastOutputDevice = devices.getAudioDeviceSetup().outputDeviceName;
     apply();
 }
 
@@ -111,6 +114,72 @@ RoutingController::~RoutingController()
 {
     processor.onStandaloneRoutingChanged = nullptr;
     devices.removeChangeListener (this);
+    processor.setStandaloneDeviceOffsets (0, 0);
+    combined::destroy();
+}
+
+bool RoutingController::canUseSecondDevice() { return combined::isSupported(); }
+
+juce::StringArray RoutingController::getDeviceNames (bool input) const
+{
+    juce::StringArray names;
+    if (auto* type = devices.getCurrentDeviceTypeObject())
+        names = type->getDeviceNames (input);
+    names.removeString (combined::deviceName());
+    return names;
+}
+
+int RoutingController::outputsOf (const juce::String& deviceName) const
+{
+    auto* type = devices.getCurrentDeviceTypeObject();
+    if (type == nullptr || deviceName.isEmpty())
+        return 0;
+    if (auto* device = devices.getCurrentAudioDevice())
+        if (devices.getAudioDeviceSetup().outputDeviceName == deviceName)
+            return device->getOutputChannelNames().size();
+    std::unique_ptr<juce::AudioIODevice> probe (type->createDevice (deviceName, {}));
+    return probe != nullptr ? probe->getOutputChannelNames().size() : 0;
+}
+
+void RoutingController::selectDevice (bool input, const juce::String& name)
+{
+    if (layout.combined)
+    {
+        // The combined device is rebuilt with the new choice.
+        processor.setStandaloneDevices (input ? name : layout.input, input ? layout.main : name, true);
+        return;
+    }
+    DeviceBar::selectDevice (devices, input, name);
+}
+
+void RoutingController::selectDirectDevice (const juce::String& name)
+{
+    const bool same = name.isEmpty() || name == layout.main;
+    if (same == ! layout.combined && (same || name == layout.direct))
+        return;   // no change
+
+    // A device of their own starts at its first output; back on the main output's device they
+    // go to the nearest outputs clear of the main output.
+    if (same)
+    {
+        processor.setStandaloneDirectDevice ({});
+        placeDirectsBesideMain (layout.mainOutputs);
+        return;
+    }
+    processor.setStandaloneDirectDevice (name);
+    processor.setStandaloneDirectOuts (processor.getStandaloneRouting().directOn, 0);
+}
+
+void RoutingController::placeDirectsBesideMain (int mainOutputs)
+{
+    // The main output is what you hear, so the direct outs never take it over here: with no room
+    // beside it they are turned off.
+    const auto s = processor.getStandaloneRouting();
+    const int first = sf2::suggestDirectFirst (s, mainOutputs);
+    if (first >= 0)
+        processor.setStandaloneDirectOuts (s.directOn, first);
+    else
+        processor.setStandaloneDirectOuts (false, s.directFirst);
 }
 
 void RoutingController::apply()
@@ -118,25 +187,133 @@ void RoutingController::apply()
     if (applying)
         return;
     const juce::ScopedValueSetter<bool> guard (applying, true);
+    const bool firstRun = ! started;
+
+    auto* type = devices.getCurrentDeviceTypeObject();
+    auto setup = devices.getAudioDeviceSetup();
+    const bool combinedOpen = setup.outputDeviceName == combined::deviceName();
+
+    // The devices the user picked: what is open, unless it's the combined device (or SF2 has just
+    // started and is about to rebuild one from its saved choice).
+    const auto directWanted = processor.getStandaloneDirectDevice();
+    const bool restoring = firstRun && directWanted.isNotEmpty() && processor.getStandaloneRouting().directOn
+                           && processor.getStandaloneMainDevice().isNotEmpty();
+    if (! combinedOpen && ! restoring && devices.getCurrentAudioDevice() != nullptr)
+        processor.setStandaloneDevices (setup.inputDeviceName, setup.outputDeviceName, false);
+
+    Layout next;
+    next.input = processor.getStandaloneInputDevice();
+    next.main  = processor.getStandaloneMainDevice();
+    if (next.main.isEmpty())
+        next.main = setup.outputDeviceName;
+    if (next.input.isEmpty())
+        next.input = setup.inputDeviceName;
+
+    // A new main output device starts on its first output.
+    if (lastMainDevice.isNotEmpty() && next.main != lastMainDevice)
+        processor.setStandaloneMainFirst (0);
+
+    // The main output moved onto the direct outs' device: they share it now.
+    if (directWanted.isNotEmpty() && directWanted == next.main && ! firstRun)
+    {
+        processor.setStandaloneDirectDevice ({});
+        placeDirectsBesideMain (outputsOf (next.main));
+    }
+    const auto directDevice = processor.getStandaloneDirectDevice();
+
+    auto s = processor.getStandaloneRouting();
+    const bool wantCombined = combined::isSupported() && type != nullptr && s.directOn && directDevice.isNotEmpty()
+                              && directDevice != next.main && getDeviceNames (false).contains (directDevice);
+
+    std::vector<combined::SubDevice> subs;
+    if (wantCombined)
+    {
+        // Input first (it is the clock, and keeps its input numbers), then the direct outs' device,
+        // then the main output's.
+        juce::StringArray names;
+        for (const auto& n : { next.input, directDevice, next.main })
+            if (n.isNotEmpty())
+                names.addIfNotAlreadyThere (n);
+        subs = combined::create (names, next.problem);
+    }
+
+    if (! subs.empty())
+    {
+        int offset = 0, mainOffset = 0, directOffset = 0;
+        for (const auto& sub : subs)
+        {
+            if (sub.name == next.main)       { mainOffset = offset;   next.mainOutputs = sub.outputs; }
+            if (sub.name == directDevice)    { directOffset = offset; next.directOutputs = sub.outputs; }
+            if (sub.name == next.input)      next.inputs = sub.inputs;
+            offset += sub.outputs;
+        }
+        next.combined = true;
+        next.direct = directDevice;
+        processor.setStandaloneDeviceOffsets (mainOffset, directOffset);
+
+        if (! combinedOpen)
+        {
+            type->scanForDevices();
+            setup.inputDeviceName = setup.outputDeviceName = combined::deviceName();
+            setup.useDefaultInputChannels = false;   // the input device comes first, so its numbers hold
+            const auto error = devices.setAudioDeviceSetup (setup, true);
+            if (error.isNotEmpty())
+            {
+                next.problem = error;
+                next.combined = false;
+            }
+        }
+    }
+
+    if (! next.combined)
+    {
+        processor.setStandaloneDeviceOffsets (0, 0);
+        if (combinedOpen && next.main.isNotEmpty())
+        {
+            // Back to the plain devices.
+            setup.inputDeviceName = next.input;
+            setup.outputDeviceName = next.main;
+            devices.setAudioDeviceSetup (setup, true);
+        }
+        else if (! combinedOpen && devices.getCurrentAudioDevice() != nullptr)
+        {
+            // What is open is what is used (also when a saved combination couldn't be rebuilt).
+            next.input = setup.inputDeviceName;
+            next.main = setup.outputDeviceName;
+            processor.setStandaloneDevices (next.input, next.main, false);
+        }
+        combined::destroy();
+        next.direct = next.main;
+        next.mainOutputs = next.directOutputs = outputsOf (next.main);
+        if (auto* device = devices.getCurrentAudioDevice())
+            next.inputs = device->getInputChannelNames().size();
+    }
+
+    if (next.combined && next.direct != lastDirectDevice && s.directFirst + sf2::RoutingSettings::numDirect > next.directOutputs)
+        processor.setStandaloneDirectOuts (true, 0);
+    lastMainDevice = next.main;
+    lastDirectDevice = next.direct;
 
     auto* device = devices.getCurrentAudioDevice();
     if (device == nullptr)
+    {
+        layout = next;
+        changes.sendChangeMessage();
         return;
+    }
+    started = true;
 
     // Before v1.6 the main output simply started at the device's first open output.
     if (processor.standaloneRoutingNeedsDevice())
         processor.resolveStandaloneRouting (firstActive (device->getActiveOutputChannels()));
 
-    const int numOuts = device->getOutputChannelNames().size();
-    auto s = processor.getStandaloneRouting();
-    if (numOuts > 0 && s.mainFirst >= numOuts)
-    {
+    s = processor.getStandaloneRouting();
+    if (next.mainOutputs > 0 && s.mainFirst >= next.mainOutputs)
         processor.setStandaloneMainFirst (0);
-        s.mainFirst = 0;
-    }
 
+    const int numOuts = device->getOutputChannelNames().size();
     juce::BigInteger wanted;
-    for (int out : sf2::wantedOutputs (s, numOuts))
+    for (int out : sf2::wantedOutputs (processor.getStandaloneDeviceRouting(), numOuts))
         wanted.setBit (out);
 
     if (wanted == device->getActiveOutputChannels())
@@ -147,7 +324,7 @@ void RoutingController::apply()
     {
         // Asked once per change: if the device won't open them all, what it did open is used.
         lastRequested = wanted;
-        auto setup = devices.getAudioDeviceSetup();
+        setup = devices.getAudioDeviceSetup();
         setup.useDefaultOutputChannels = false;
         setup.outputChannels = wanted;
         const auto error = devices.setAudioDeviceSetup (setup, true);
@@ -155,6 +332,9 @@ void RoutingController::apply()
             DBG ("Routing: " << error);
     }
     pushActiveOutputs();
+
+    layout = next;
+    changes.sendChangeMessage();
 }
 
 void RoutingController::pushActiveOutputs()
@@ -174,18 +354,11 @@ void RoutingController::changeListenerCallback (juce::ChangeBroadcaster*)
     if (devices.getCurrentAudioDevice() == nullptr)
     {
         processor.setStandaloneActiveOutputs ({});
+        changes.sendChangeMessage();
         return;
     }
-
-    // A new output device starts its main output on its first output again.
-    const auto name = devices.getAudioDeviceSetup().outputDeviceName;
-    const bool newDevice = lastOutputDevice.isNotEmpty() && name != lastOutputDevice;
-    lastOutputDevice = name;
     lastRequested = {};
-    if (newDevice)
-        processor.setStandaloneMainFirst (0);   // applies
-    else
-        apply();
+    apply();
 }
 
 //==============================================================================
@@ -216,8 +389,13 @@ RoutingSummary summariseRouting (const SF2AudioProcessor& p)
     else
     {
         r.state = RoutingSummary::State::ok;
-        r.text = "Direct" + dot() + outputRange (s.directFirst, four);
-        r.tooltip = "Mic direct outs are playing on " + outputRange (s.directFirst, four) + ". Click for routing";
+        const auto device = RoutingController::canUseSecondDevice() ? p.getStandaloneDirectDevice() : juce::String();
+        r.text = "Direct" + dot() + (device.isNotEmpty() ? device.upToFirstOccurrenceOf (" ", false, false) + " "
+                                                               + juce::String (s.directFirst + 1) + dash()
+                                                               + juce::String (s.directFirst + four)
+                                                         : outputRange (s.directFirst, four));
+        r.tooltip = "Mic direct outs are playing on " + (device.isNotEmpty() ? device + dot() : juce::String())
+                  + outputRange (s.directFirst, four) + ". Click for routing";
     }
     return r;
 }
@@ -290,14 +468,14 @@ class RoutingPanel final : public juce::Component,
                            private juce::ChangeListener
 {
 public:
-    RoutingPanel (juce::AudioDeviceManager& dm, SF2AudioProcessor& p)
-        : devices (dm), processor (p)
+    RoutingPanel (RoutingController& r, SF2AudioProcessor& p)
+        : routing (r), devices (r.getDeviceManager()), processor (p)
     {
         setOpaque (true);
 
         outputDevice.setTitle ("Main output device");
         outputDevice.setTooltip ("The device the decoded sound plays on");
-        outputDevice.onChange = [this] { DeviceBar::selectDevice (devices, false, outputDevice.getText()); };
+        outputDevice.onChange = [this] { routing.selectDevice (false, outputDevice.getText()); };
 
         mainFirst.setTitle ("Main output first output");
         mainFirst.setTooltip ("The output carrying the main output's first channel. The rest follow in order");
@@ -306,12 +484,21 @@ public:
         directOn.setButtonText ("On");
         directOn.setTitle ("Mic direct outs");
         directOn.setTooltip ("Send the four mic channels to outputs of their own, for recording alongside the main output");
-        directOn.onClick = [this] { setDirectOuts (processor, devices, directOn.getToggleState()); };
+        directOn.onClick = [this] { setDirectOuts (processor, routing, directOn.getToggleState()); };
 
         directDevice.setTitle ("Direct outs device");
-        directDevice.setEnabled (false);
-        directDevice.setTooltip ("The direct outs play on the main output's device. To send them to another "
-                                 "device, combine both into an Aggregate Device in Audio MIDI Setup and pick that");
+        directDevice.setTooltip (RoutingController::canUseSecondDevice()
+                                     ? "The device the direct outs play on: the main output's, or another one, such as a "
+                                       "Dante or recording interface. SF2 combines the devices for you"
+                                     : "The direct outs play on the main output's device");
+        directDevice.onChange = [this]
+        {
+            const int id = directDevice.getSelectedId();
+            if (id == 1)
+                routing.selectDirectDevice ({});
+            else if (id > 1)
+                routing.selectDirectDevice (directDevice.getText());
+        };
 
         directFirst.setTitle ("Direct outs first output");
         directFirst.setTooltip ("The four outputs the direct outs are pinned to. They stay there whatever the output format");
@@ -341,7 +528,7 @@ public:
             addAndMakeVisible (c);
         addChildComponent (fixButton);
 
-        devices.addChangeListener (this);
+        routing.changes.addChangeListener (this);
         refresh (true);
         setSize (960, 716);
         startTimerHz (15);
@@ -349,7 +536,7 @@ public:
 
     ~RoutingPanel() override
     {
-        devices.removeChangeListener (this);
+        routing.changes.removeChangeListener (this);
     }
 
     void paint (juce::Graphics& g) override
@@ -434,7 +621,7 @@ public:
 
 private:
     static constexpr int cardHeight = 440, headingHeight = 26, labelHeight = 20, comboHeight = 28,
-                         rowHeight = 26, maxRows = 8, slotsPerRow = 16, maxSlots = 32;
+                         rowHeight = 26, maxRows = 8, slotsPerRow = 16;
 
     //==============================================================================
     void changeListenerCallback (juce::ChangeBroadcaster*) override { refresh (true); }
@@ -442,22 +629,25 @@ private:
 
     void refresh (bool devicesChanged)
     {
-        auto* device = devices.getCurrentAudioDevice();
+        const auto& layout = routing.getLayout();
         settings = processor.getStandaloneRouting();
         map = processor.getStandaloneRoutingMap();
-        numOuts = device != nullptr ? device->getOutputChannelNames().size() : 0;
-        deviceName = device != nullptr ? devices.getAudioDeviceSetup().outputDeviceName : juce::String();
-        if (deviceName.isEmpty() && device != nullptr)
-            deviceName = device->getName();
+        separate = layout.combined;
+        numOuts = layout.mainOutputs;
+        directOuts = separate ? layout.directOutputs : layout.mainOutputs;
+        deviceName = layout.main;
+        directName = separate ? layout.direct : layout.main;
+        problem = layout.problem;
         mainNames = mainChannelNames (processor);
         directLabels = directNames (processor);
-        suggestion = sf2::suggestDirectFirst (settings, numOuts);
+        suggestion = separate ? (directOuts >= four ? 0 : -1) : sf2::suggestDirectFirst (settings, numOuts);
         const double rate = processor.getCurrentSampleRate();
         latencyMs = rate > 0.0 ? 1000.0 * processor.getLatencySamples() / rate : 0.0;
         latencySamples = processor.getLatencySamples();
 
         // Rebuild the menus only when what they list changes, so an open one isn't yanked away.
-        const auto key = deviceName + "|" + juce::String (numOuts) + "|" + juce::String (settings.mainSpan()) + "|"
+        const auto key = deviceName + "|" + directName + "|" + juce::String (numOuts) + "|" + juce::String (directOuts) + "|"
+                       + juce::String (settings.mainSpan()) + "|"
                        + juce::String (settings.mainFirst) + "|" + juce::String (inputFormatOf (processor));
         if (devicesChanged || key != menuKey)
         {
@@ -472,10 +662,14 @@ private:
         if (! signal.isPopupActive())
             signal.setSelectedId (static_cast<int> (processor.getStandaloneDirectSignal()) + 1, juce::dontSendNotification);
         directOn.setToggleState (settings.directOn, juce::dontSendNotification);
-        directFirst.setEnabled (settings.directOn && numOuts >= four);
+        directFirst.setEnabled (settings.directOn && directOuts >= four);
         signal.setEnabled (settings.directOn);
-        directDevice.setText (deviceName.isNotEmpty() ? "Same as main output (" + deviceName + ")" : "No output device",
-                              juce::dontSendNotification);
+        directDevice.setEnabled (settings.directOn && RoutingController::canUseSecondDevice());
+        if (! directDevice.isPopupActive())
+        {
+            const int index = separate ? otherDevices.indexOf (directName) : -1;
+            directDevice.setSelectedId (index >= 0 ? index + 2 : 1, juce::dontSendNotification);
+        }
 
         updateWarning();
 
@@ -490,13 +684,19 @@ private:
 
     void rebuildMenus()
     {
+        const auto names = routing.getDeviceNames (false);
         outputDevice.clear (juce::dontSendNotification);
-        if (auto* type = devices.getCurrentDeviceTypeObject())
-        {
-            const auto names = type->getDeviceNames (false);
-            outputDevice.addItemList (names, 1);
-            outputDevice.setSelectedItemIndex (names.indexOf (devices.getAudioDeviceSetup().outputDeviceName), juce::dontSendNotification);
-        }
+        outputDevice.addItemList (names, 1);
+        outputDevice.setSelectedItemIndex (names.indexOf (deviceName), juce::dontSendNotification);
+
+        // Direct outs: the main output's device, or any other.
+        otherDevices = names;
+        otherDevices.removeString (deviceName);
+        directDevice.clear (juce::dontSendNotification);
+        directDevice.addItem (deviceName.isNotEmpty() ? "Same as main output (" + deviceName + ")" : "Same as main output", 1);
+        if (RoutingController::canUseSecondDevice())
+            for (int i = 0; i < otherDevices.size(); ++i)
+                directDevice.addItem (otherDevices[i], i + 2);
 
         const int span = settings.mainSpan();
         mainFirst.clear (juce::dontSendNotification);
@@ -508,12 +708,12 @@ private:
         }
 
         directFirst.clear (juce::dontSendNotification);
-        for (int first = 0; first + four <= numOuts; ++first)
+        for (int first = 0; first + four <= directOuts; ++first)
         {
-            const bool clashes = first < settings.mainFirst + span && first + four > settings.mainFirst;
+            const bool clashes = ! separate && first < settings.mainFirst + span && first + four > settings.mainFirst;
             directFirst.addItem (outputRange (first, four) + (clashes ? "  (clashes with the main output)" : juce::String()), first + 1);
         }
-        if (numOuts < four)
+        if (directOuts < four)
             directFirst.addItem ("Needs 4 outputs", 1000);
 
         signal.clear (juce::dontSendNotification);
@@ -542,13 +742,18 @@ private:
                 warningText += " There's no free run of four outputs: pick a smaller output format or another first output.";
             warningLevel = 2;
         }
+        else if (settings.directOn && problem.isNotEmpty() && processor.getStandaloneDirectDevice().isNotEmpty())
+        {
+            warningText = "Couldn't send the direct outs to " + processor.getStandaloneDirectDevice() + ": " + problem;
+            warningLevel = 2;
+        }
         else if (settings.directOn && map.directMissing)
         {
-            warningText = (deviceName.isNotEmpty() ? deviceName : juce::String ("This device")) + " has "
-                        + juce::String (numOuts) + " output" + (numOuts == 1 ? "" : "s") + ", so the direct outs on "
+            warningText = (directName.isNotEmpty() ? directName : juce::String ("This device")) + " has "
+                        + juce::String (directOuts) + " output" + (directOuts == 1 ? "" : "s") + ", so the direct outs on "
                         + outputRange (settings.directFirst, four) + " can't all play.";
-            if (numOuts - settings.mainSpan() < four)
-                warningText += " To record them on another device, combine both into an Aggregate Device in Audio MIDI Setup and pick it here.";
+            if (! separate && numOuts - settings.mainSpan() < four && RoutingController::canUseSecondDevice())
+                warningText += " Pick another device for them above.";
             warningLevel = 2;
         }
         else if (settings.directOn)
@@ -616,9 +821,9 @@ private:
         }
     }
 
-    juce::String deviceOut (int deviceOutput) const
+    static juce::String deviceOut (const juce::String& device, int deviceOutput)
     {
-        return (deviceName.isNotEmpty() ? deviceName : juce::String ("Device")) + dot() + "Out " + juce::String (deviceOutput + 1);
+        return (device.isNotEmpty() ? device : juce::String ("Device")) + dot() + "Out " + juce::String (deviceOutput + 1);
     }
 
     void paintMainCard (juce::Graphics& g) const
@@ -648,7 +853,7 @@ private:
             const bool clashed = map.clashed[static_cast<std::size_t> (k)];
             const bool open = map.main[static_cast<std::size_t> (k)] >= 0;
             const auto name = k < mainNames.size() ? mainNames[k] : juce::String (k + 1);
-            juce::String dest = twoColumns ? "Out " + juce::String (dev + 1) : deviceOut (dev);
+            juce::String dest = twoColumns ? "Out " + juce::String (dev + 1) : deviceOut (deviceName, dev);
             auto destColour = colour::text;
             const auto out = "Out " + juce::String (dev + 1);
             if (clashed)             { dest = out + (twoColumns ? ": direct out" : ": held by a direct out"); destColour = colour::levelClip; }
@@ -690,10 +895,10 @@ private:
             const auto row = directRows.withHeight (rowHeight).translated (0, c * rowHeight);
             const int dev = settings.directFirst + c;
             const auto& label = directLabels[static_cast<std::size_t> (c)];
-            juce::String dest = deviceOut (dev);
+            juce::String dest = deviceOut (directName, dev);
             auto destColour = colour::text;
             if (! settings.directOn)  { dest = "Off"; destColour = colour::faint; }
-            else if (dev >= numOuts)  { dest = "Out " + juce::String (dev + 1) + ": not on this device"; destColour = colour::levelClip; }
+            else if (dev >= directOuts)  { dest = "Out " + juce::String (dev + 1) + ": not on this device"; destColour = colour::levelClip; }
             else if (map.direct[static_cast<std::size_t> (c)] < 0) { dest = "Out " + juce::String (dev + 1) + ": not open"; destColour = colour::levelClip; }
             paintRow (g, row, label.tag, settings.directOn ? colour::direct : colour::faint, label.name, dest, destColour,
                       settings.directOn ? directMeters[static_cast<std::size_t> (c)].level : 0.0f);
@@ -712,35 +917,35 @@ private:
         g.drawFittedText (settings.directOn
                               ? "Pinned to these outputs: they never move when the output format changes. Delayed " + delay
                                     + " to stay sample-aligned with the main output."
+                                    + (separate ? " SF2 combines the devices; the input device sets the clock." : "")
                               : "Off. The four mic channels can be recorded alongside the main output, raw or as B-format.",
                           note, juce::Justification::topLeft, 3, 0.9f);
     }
 
-    void paintMap (juce::Graphics& g) const
+    void paintDevice (juce::Graphics& g, juce::Rectangle<int> area, const juce::String& name, int outputs, int rows,
+                      bool showMain, bool showDirect) const
     {
-        drawHeading (g, "What each output carries", mapHeading);
-
-        auto area = mapArea;
         auto label = area.removeFromLeft (150);
         g.setColour (colour::dim);
         g.setFont (uiFont (12.0f, true));
-        g.drawFittedText (deviceName.isNotEmpty() ? deviceName : juce::String ("No output device"),
-                          label.withHeight (36), juce::Justification::centredLeft, 2, 0.85f);
+        g.drawFittedText (name.isNotEmpty() ? name : juce::String ("No output device"),
+                          label.withHeight (36).withTrimmedRight (space::small), juce::Justification::centredLeft, 2, 0.85f);
 
         const int span = settings.mainSpan();
-        const int shown = juce::jmin (numOuts, maxSlots);
+        const int maxShown = rows * slotsPerRow;
+        const int shown = juce::jmin (outputs, maxShown);
         const int gap = 4;
         const int slotW = (area.getWidth() - (slotsPerRow - 1) * gap) / slotsPerRow;
         const int slotH = 36;
 
         for (int i = 0; i < shown; ++i)
         {
-            const bool last = i == maxSlots - 1 && numOuts > maxSlots;
+            const bool last = i == maxShown - 1 && outputs > maxShown;
             const auto slot = juce::Rectangle<int> (area.getX() + (i % slotsPerRow) * (slotW + gap),
                                                     area.getY() + (i / slotsPerRow) * (slotH + gap), slotW, slotH).toFloat();
             const int k = i - settings.mainFirst;
-            const bool isMain = k >= 0 && k < span;
-            const bool isDirect = settings.isDirectOutput (i);
+            const bool isMain = showMain && k >= 0 && k < span;
+            const bool isDirect = showDirect && settings.isDirectOutput (i);
             auto edge = colour::line;
             auto fill = colour::raised;
             auto ink = colour::faint;
@@ -780,7 +985,7 @@ private:
             {
                 g.setColour (colour::faint);
                 g.setFont (numberFont (10.0f));
-                g.drawFittedText (tag + " " + juce::String (numOuts), text, juce::Justification::centred, 1, 0.7f);
+                g.drawFittedText (tag + " " + juce::String (outputs), text, juce::Justification::centred, 1, 0.7f);
                 continue;
             }
             if (tag.isNotEmpty())
@@ -793,11 +998,29 @@ private:
             g.setFont (numberFont (10.0f));
             g.drawText (juce::String (i + 1), text, tag.isNotEmpty() ? juce::Justification::centredTop : juce::Justification::centred);
         }
-        if (numOuts == 0)
+        if (outputs == 0)
         {
             g.setColour (colour::faint);
             g.setFont (uiFont (12.0f));
             g.drawText ("No outputs", area.withHeight (slotH), juce::Justification::centredLeft);
+        }
+
+    }
+
+    void paintMap (juce::Graphics& g) const
+    {
+        drawHeading (g, "What each output carries", mapHeading);
+
+        // One device: two rows of its outputs. Direct outs on their own device: a row for each.
+        const int slotH = 36, gap = 4;
+        if (separate)
+        {
+            paintDevice (g, mapArea.withHeight (slotH), deviceName, numOuts, 1, true, false);
+            paintDevice (g, mapArea.withTrimmedTop (slotH + gap).withHeight (slotH), directName, directOuts, 1, false, true);
+        }
+        else
+        {
+            paintDevice (g, mapArea, deviceName, numOuts, 2, true, true);
         }
 
         // Legend.
@@ -836,6 +1059,7 @@ private:
     }
 
     //==============================================================================
+    RoutingController& routing;
     juce::AudioDeviceManager& devices;
     SF2AudioProcessor& processor;
 
@@ -850,9 +1074,11 @@ private:
 
     sf2::RoutingSettings settings;
     sf2::RoutingMap map;
-    int numOuts = 0, suggestion = -1, warningLevel = 0, latencySamples = 0;
+    int numOuts = 0, directOuts = 0, suggestion = -1, warningLevel = 0, latencySamples = 0;
+    bool separate = false;
     double latencyMs = 0.0;
-    juce::String deviceName, menuKey, warningText;
+    juce::String deviceName, directName, problem, menuKey, warningText;
+    juce::StringArray otherDevices;
     juce::StringArray mainNames;
     std::array<DirectName, four> directLabels;
     std::array<Meter, sf2::Engine::maxOutputs> mainMeters;
@@ -862,11 +1088,11 @@ private:
 class RoutingWindow final : public juce::DocumentWindow
 {
 public:
-    RoutingWindow (juce::AudioDeviceManager& dm, SF2AudioProcessor& p, juce::LookAndFeel& look)
+    RoutingWindow (RoutingController& r, SF2AudioProcessor& p, juce::LookAndFeel& look)
         : DocumentWindow ("Routing", colour::shell, closeButton)
     {
         setUsingNativeTitleBar (true);
-        auto* panel = new RoutingPanel (dm, p);
+        auto* panel = new RoutingPanel (r, p);
         panel->setLookAndFeel (&look);
         setContentOwned (panel, true);
         setResizable (false, false);
@@ -893,20 +1119,20 @@ public:
 };
 } // namespace
 
-void showRouting (juce::AudioDeviceManager& dm, SF2AudioProcessor& p, juce::LookAndFeel& look,
+void showRouting (RoutingController& r, SF2AudioProcessor& p, juce::LookAndFeel& look,
                   juce::Component::SafePointer<juce::DocumentWindow>& window)
 {
     if (window == nullptr)
     {
-        window = new RoutingWindow (dm, p, look);
+        window = new RoutingWindow (r, p, look);
         window->setVisible (true);
     }
     window->toFront (true);
 }
 
-void setDirectOutsFromMenu (SF2AudioProcessor& p, juce::AudioDeviceManager& dm, bool on)
+void setDirectOutsFromMenu (SF2AudioProcessor& p, RoutingController& routing, bool on)
 {
-    setDirectOuts (p, dm, on);
+    setDirectOuts (p, routing, on);
 }
 
 } // namespace sf2app

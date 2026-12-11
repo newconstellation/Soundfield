@@ -22,7 +22,7 @@ class DeviceBar final : public juce::Component,
 public:
     static constexpr int height = 48;
 
-    DeviceBar (juce::AudioDeviceManager&, SF2AudioProcessor*, juce::Value muteInput,
+    DeviceBar (juce::AudioDeviceManager&, SF2AudioProcessor*, RoutingController*, juce::Value muteInput,
                std::function<void()> showSettings, std::function<void()> showRouting);
     ~DeviceBar() override;
 
@@ -50,6 +50,7 @@ private:
 
     juce::AudioDeviceManager& devices;
     SF2AudioProcessor* processor;
+    RoutingController* routing;
     juce::Value mute;
 
     juce::ComboBox inputDevice, inputChannels, outputDevice, outputChannels;

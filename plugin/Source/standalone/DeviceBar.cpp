@@ -36,16 +36,20 @@ juce::String applySetup (juce::AudioDeviceManager& dm, const juce::AudioDeviceMa
 } // namespace
 
 //==============================================================================
-DeviceBar::DeviceBar (juce::AudioDeviceManager& dm, SF2AudioProcessor* p, juce::Value muteInput,
+DeviceBar::DeviceBar (juce::AudioDeviceManager& dm, SF2AudioProcessor* p, RoutingController* r, juce::Value muteInput,
                       std::function<void()> showSettings, std::function<void()> showRouting)
-    : devices (dm), processor (p), mute (muteInput), routingButton (p)
+    : devices (dm), processor (p), routing (r), mute (muteInput), routingButton (p)
 {
     setOpaque (true);
 
     inputDevice.setTitle ("Input device");
     inputDevice.setTooltip ("The audio interface your ambisonic mic is plugged into");
     inputDevice.setTextWhenNothingSelected ("No input device");
-    inputDevice.onChange = [this] { selectDevice (devices, true, inputDevice.getText()); };
+    inputDevice.onChange = [this]
+    {
+        if (routing != nullptr) routing->selectDevice (true, inputDevice.getText());
+        else                    selectDevice (devices, true, inputDevice.getText());
+    };
 
     inputChannels.setTitle ("Input channels");
     inputChannels.setTooltip ("The four inputs carrying the mic's capsules (or W, X, Y, Z), in order");
@@ -54,7 +58,11 @@ DeviceBar::DeviceBar (juce::AudioDeviceManager& dm, SF2AudioProcessor* p, juce::
     outputDevice.setTitle ("Output device");
     outputDevice.setTooltip ("Where SF2 plays the decoded sound: headphones, speakers or an interface");
     outputDevice.setTextWhenNothingSelected ("No output device");
-    outputDevice.onChange = [this] { selectDevice (devices, false, outputDevice.getText()); };
+    outputDevice.onChange = [this]
+    {
+        if (routing != nullptr) routing->selectDevice (false, outputDevice.getText());
+        else                    selectDevice (devices, false, outputDevice.getText());
+    };
 
     outputChannels.setTitle ("Output channels");
     outputChannels.setTooltip ("The outputs the main output plays on. Mic direct outs: Routing");
@@ -89,6 +97,8 @@ DeviceBar::DeviceBar (juce::AudioDeviceManager& dm, SF2AudioProcessor* p, juce::
     addChildComponent (fixButton);
 
     devices.addChangeListener (this);
+    if (routing != nullptr)
+        routing->changes.addChangeListener (this);
     refresh();
     startTimer (500);
 }
@@ -96,6 +106,8 @@ DeviceBar::DeviceBar (juce::AudioDeviceManager& dm, SF2AudioProcessor* p, juce::
 DeviceBar::~DeviceBar()
 {
     devices.removeChangeListener (this);
+    if (routing != nullptr)
+        routing->changes.removeChangeListener (this);
 }
 
 //==============================================================================
@@ -165,14 +177,27 @@ void DeviceBar::refresh()
 
     if (auto* type = devices.getCurrentDeviceTypeObject())
     {
-        type->scanForDevices();
-        fillDevices (inputDevice, type->getDeviceNames (true), setup.inputDeviceName);
-        fillDevices (outputDevice, type->getDeviceNames (false), setup.outputDeviceName);
+        if (routing != nullptr)
+        {
+            // The devices the user picked, even while SF2 has them combined.
+            const auto& layout = routing->getLayout();
+            fillDevices (inputDevice, routing->getDeviceNames (true), layout.input);
+            fillDevices (outputDevice, routing->getDeviceNames (false), layout.main);
+        }
+        else
+        {
+            type->scanForDevices();
+            fillDevices (inputDevice, type->getDeviceNames (true), setup.inputDeviceName);
+            fillDevices (outputDevice, type->getDeviceNames (false), setup.outputDeviceName);
+        }
     }
 
-    // Input channel choices: every run of four consecutive inputs.
+    // Input channel choices: every run of four consecutive inputs (of the input device: a combined
+    // device lists it first).
     inputChannels.clear (juce::dontSendNotification);
-    const int numIns = device != nullptr ? device->getInputChannelNames().size() : 0;
+    int numIns = device != nullptr ? device->getInputChannelNames().size() : 0;
+    if (routing != nullptr && routing->getLayout().combined)
+        numIns = juce::jmin (numIns, routing->getLayout().inputs);
     if (numIns >= inputsNeeded)
     {
         for (int first = 0; first + inputsNeeded <= numIns; ++first)
@@ -188,6 +213,8 @@ void DeviceBar::refresh()
 
     // Output choices: where the main output starts; the format's channels follow from there.
     numOutputChoices = device != nullptr ? device->getOutputChannelNames().size() : 0;
+    if (routing != nullptr)
+        numOutputChoices = routing->getLayout().mainOutputs;
     outputSpan = -1;
     refreshOutputChoices();
 

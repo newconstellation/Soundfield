@@ -103,8 +103,24 @@ public:
     // four inputs, delayed to line up with it) are pinned to four outputs of their own. Not in the
     // plug-in: a DAW already records the mic tracks feeding SF2.
 
-    /** The current routing, with mainChannels taken from the output format. */
+    /** The current routing, with mainChannels taken from the output format. Output numbers are
+        each part's own device's (main output on the main device, direct outs on theirs). */
     sf2::RoutingSettings getStandaloneRouting() const noexcept;
+
+    /** The same on the opened device's numbers: differs only while the direct outs are on another
+        device, when the app opens a combined device and sets where each part's outputs start. */
+    sf2::RoutingSettings getStandaloneDeviceRouting() const noexcept;
+    void setStandaloneDeviceOffsets (int mainOffset, int directOffset) noexcept;
+
+    /** Devices, by name (message thread). The direct-out device is empty for "same as the main
+        output". The input and main output names are what the user picked, kept so the app can
+        rebuild its combined device; they are empty until known. */
+    juce::String getStandaloneDirectDevice() const { return directDevice; }
+    void setStandaloneDirectDevice (const juce::String& name);
+    juce::String getStandaloneInputDevice() const { return inputDevice; }
+    juce::String getStandaloneMainDevice() const { return mainDevice; }
+    /** Remembers the devices the user picked; `notify` re-applies the routing. */
+    void setStandaloneDevices (const juce::String& input, const juce::String& main, bool notify);
     void setStandaloneMainFirst (int deviceOutput);
     void setStandaloneDirectOuts (bool on, int firstDeviceOutput);
     sf2::DirectSignal getStandaloneDirectSignal() const noexcept;
@@ -159,6 +175,8 @@ private:
     std::atomic<bool> routeDirectOn { false };
     std::atomic<int>  routeDirectFirst { 2 };
     std::atomic<int>  routeDirectSignal { 0 };
+    std::atomic<int>  routeMainOffset { 0 }, routeDirectOffset { 0 };
+    juce::String directDevice, inputDevice, mainDevice;
     bool mainFirstKnown = false;
     int legacyDirectOuts = -2;       // a v1.5 "standaloneDirectOuts" value waiting for the device
     std::array<int, 64> activeOutputs {};
