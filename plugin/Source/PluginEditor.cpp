@@ -269,7 +269,6 @@ SoundFieldView::SoundFieldView (juce::AudioProcessorValueTreeState& state)
       pitch (state.getParameter (p::pitch))
 {
     setRepaintsOnMouseActivity (false);
-    setMouseCursor (juce::MouseCursor::DraggingHandCursor);
     setTitle ("Sound field");
     setDescription ("Live map of where sound arrives from. Drag to rotate the scene; double-click a spot to bring it to the front.");
 }
@@ -389,8 +388,18 @@ void SoundFieldView::setParam (juce::RangedAudioParameter* param, float value)
         param->setValueNotifyingHost (param->convertTo0to1 (value));
 }
 
-void SoundFieldView::mouseDown (const juce::MouseEvent&)
+void SoundFieldView::mouseMove (const juce::MouseEvent& e)
 {
+    setMouseCursor (mapArea().contains (e.position) ? juce::MouseCursor::DraggingHandCursor
+                                                    : juce::MouseCursor::NormalCursor);
+}
+
+void SoundFieldView::mouseDown (const juce::MouseEvent& e)
+{
+    // Only the map itself is draggable; the labels and margins around it are not.
+    dragging = mapArea().contains (e.position);
+    if (! dragging)
+        return;
     dragYaw = apvts.getRawParameterValue (p::yaw)->load();
     dragPitch = apvts.getRawParameterValue (p::pitch)->load();
     yaw->beginChangeGesture();
@@ -400,7 +409,7 @@ void SoundFieldView::mouseDown (const juce::MouseEvent&)
 void SoundFieldView::mouseDrag (const juce::MouseEvent& e)
 {
     const auto r = mapArea();
-    if (r.isEmpty())
+    if (! dragging || r.isEmpty() || ! e.mouseWasDraggedSinceMouseDown())
         return;
     // Grabbing the scene: content follows the pointer.
     const float dAz = -static_cast<float> (e.getDistanceFromDragStartX()) * 360.0f / r.getWidth();
@@ -411,6 +420,9 @@ void SoundFieldView::mouseDrag (const juce::MouseEvent& e)
 
 void SoundFieldView::mouseUp (const juce::MouseEvent&)
 {
+    if (! dragging)
+        return;
+    dragging = false;
     yaw->endChangeGesture();
     pitch->endChangeGesture();
 }

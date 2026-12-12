@@ -32,6 +32,7 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
 
 private:
     enum class Look { Ball, Split };
@@ -44,6 +45,11 @@ private:
     float value (int axis) const;
     void setValue (int axis, float degrees);
     int dialAt (juce::Point<float>) const;
+    /** True only over something that can be dragged: the ball in 3D, a dial face in 2D.
+        Clicks on the empty background around them do nothing. */
+    bool isOnControl (juce::Point<float>) const;
+    juce::Point<float> ballCentre() const;
+    float ballRadius() const;
     float angleForDial (int axis, juce::Point<float>) const;
 
     void paintBall (juce::Graphics&, juce::Rectangle<float>) const;
@@ -62,6 +68,7 @@ private:
     int dragAxis = -1;                        // 2D: the dial being dragged
     std::array<float, 3> dragStart {};        // 3D: values at mouse down
     std::array<bool, 3> inGesture {};
+    bool armed = false;                       // the press landed on a control
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OrientationView)
 };
