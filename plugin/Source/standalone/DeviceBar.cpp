@@ -14,6 +14,7 @@ using namespace sf2ui;
 namespace
 {
 constexpr int controlHeight = 28;
+constexpr int recordButtonWidth = 120;
 
 int firstActive (const juce::BigInteger& channels)
 {
@@ -37,8 +38,9 @@ juce::String applySetup (juce::AudioDeviceManager& dm, const juce::AudioDeviceMa
 
 //==============================================================================
 DeviceBar::DeviceBar (juce::AudioDeviceManager& dm, SF2AudioProcessor* p, RoutingController* r, juce::Value muteInput,
-                      std::function<void()> showSettings, std::function<void()> showRouting)
-    : devices (dm), processor (p), routing (r), mute (muteInput), routingButton (p)
+                      std::function<void()> showSettings, std::function<void()> showRouting,
+                      std::function<void()> showRecorder)
+    : devices (dm), processor (p), routing (r), mute (muteInput), routingButton (p), recordButton (p)
 {
     setOpaque (true);
 
@@ -73,6 +75,7 @@ DeviceBar::DeviceBar (juce::AudioDeviceManager& dm, SF2AudioProcessor* p, Routin
     };
 
     routingButton.onClick = std::move (showRouting);
+    recordButton.onClick = std::move (showRecorder);
 
     muteButton.setClickingTogglesState (true);
     muteButton.getToggleStateValue().referTo (mute);
@@ -92,7 +95,8 @@ DeviceBar::DeviceBar (juce::AudioDeviceManager& dm, SF2AudioProcessor* p, Routin
     fixButton.onClick = [] { mic::openPrivacySettings(); };
 
     for (auto* c : std::initializer_list<juce::Component*> { &inputDevice, &inputChannels, &outputDevice,
-                                                              &outputChannels, &muteButton, &settingsButton, &routingButton })
+                                                              &outputChannels, &muteButton, &settingsButton, &routingButton,
+                                                              &recordButton })
         addAndMakeVisible (c);
     addChildComponent (fixButton);
 
@@ -321,6 +325,8 @@ void DeviceBar::resized()
     muteButton.setBounds (r.removeFromRight (100));
     r.removeFromRight (space::small);
     routingButton.setBounds (r.removeFromRight (164));
+    r.removeFromRight (space::small);
+    recordButton.setBounds (r.removeFromRight (recordButtonWidth));
     r.removeFromRight (space::large);
 
     const int headingWidth = 52, channelsWidth = 84, gap = 24;

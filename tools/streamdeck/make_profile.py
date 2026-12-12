@@ -78,7 +78,7 @@ PAGES = [
             ("Mounting", "End-fire",  ("3", CTRL_OPT)),
             ("Mode",     "Live / Studio", ("6", CTRL_OPT)),
             ("Compare",  "Switch A/B",    ("m", CTRL_OPT)),
-            ("Output",   "Next format",   ("5", CTRL_OPT)),
+            ("Record",   "Start / stop",  ("r", CTRL_OPT_CMD)),
             ("Output",   "Limiter",       ("7", CTRL_OPT)),
             ("Page",     "More", "next"),
         ],
@@ -118,7 +118,7 @@ PAGES = [
             ("Compare", "Copy to other", ("c", CTRL_OPT_CMD)),
             ("Preset",  "Previous",      ("9", CTRL_OPT)),
             ("Preset",  "Next",          ("0", CTRL_OPT)),
-            ("Preset",  "Save",          ("s", CMD)),
+            ("Output",  "Next format",   ("5", CTRL_OPT)),
             ("Page",    "Back", "previous"),
         ],
         DIALS: [
@@ -143,6 +143,7 @@ ACCENT = (242, 165, 65)
 GROUP_COLOURS = {
     "Mounting": (79, 178, 134), "Mode": ACCENT, "Input": (110, 160, 230), "Output": (232, 197, 71),
     "Pattern": ACCENT, "Page": DIM, "Compare": (79, 178, 134), "Preset": (110, 160, 230),
+    "Record": (239, 90, 76),
 }
 
 FONT_DIRS = [Path("/usr/share/fonts/opentype/inter"), Path("/Library/Fonts"), Path.home() / "Library/Fonts"]

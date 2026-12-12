@@ -7,6 +7,7 @@
 #include <sf2/OutputRouting.h>
 
 #include "Presets.h"
+#include "Recorder.h"
 
 #include <array>
 #include <atomic>
@@ -146,6 +147,20 @@ public:
     /** Peak level of each direct out since the last call (linear), for the Routing window's meters. */
     float takeDirectOutPeak (int index) noexcept;
 
+    //==============================================================================
+    // Standalone recorder (Recorder.h): the four mic channels, delayed to line up with the output
+    // like the direct outs, and the decoded output after A/B fades and the limiter. Not in the
+    // plug-in, where the DAW records.
+
+    sf2::Recorder& getRecorder() noexcept { return recorder; }
+
+    /** What the mic file carries: the raw inputs, or B-format (as the direct outs' Signal). */
+    sf2::DirectSignal getRecordMicSignal() const noexcept { return static_cast<sf2::DirectSignal> (recordSignal.load (std::memory_order_relaxed)); }
+    void setRecordMicSignal (sf2::DirectSignal s) noexcept { recordSignal.store (static_cast<int> (s), std::memory_order_relaxed); }
+
+    /** Channels the output file needs for the current output format. */
+    int getRecordOutputChannels() const noexcept;
+
 private:
     static constexpr int stateVersion = 2;
 
@@ -185,6 +200,14 @@ private:
     std::array<std::atomic<float>, sf2::DirectOuts::numChannels> directPeak {};
 
     sf2::DirectOuts directOuts;      // standalone only
+
+    // Standalone recorder. recordTap is a second delay line for the mic file, so its signal can
+    // differ from the direct outs'. recordMic/recordOut hold the current block for the recorder.
+    sf2::Recorder recorder;
+    sf2::DirectOuts recordTap;
+    juce::AudioBuffer<float> recordMic, recordOut;
+    std::atomic<int> recordSignal { 0 };
+    bool recordBlock = false;        // audio thread: this block goes to the recorder
 
     std::atomic<float>* inputFormat = nullptr;
     std::atomic<float>* micModel = nullptr;
