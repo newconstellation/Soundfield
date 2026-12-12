@@ -217,6 +217,9 @@ void SF2AudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     {
         standaloneScratch.setSize (sf2::Engine::maxOutputs, juce::jmax (1, samplesPerBlock));
         directOuts.prepare (sampleRate, samplesPerBlock);
+        recordTap.prepare (sampleRate, samplesPerBlock);
+        recordMic.setSize (sf2::Recorder::micChannels, juce::jmax (1, samplesPerBlock));
+        recordOut.setSize (sf2::Engine::maxOutputs, juce::jmax (1, samplesPerBlock));
     }
     prepared = true;
     engine.setShotgunEnabled (shotgunOn->load() > 0.5f);
@@ -233,6 +236,7 @@ void SF2AudioProcessor::reset()
     engine.reset();
     jump = Jump::none;
     directOuts.reset();
+    recordTap.reset();
 }
 
 sf2::EngineParams SF2AudioProcessor::readParams() const noexcept
@@ -312,6 +316,8 @@ void SF2AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     }
 
     const int total = buffer.getNumSamples();
+    recordBlock = isStandalone() && prepared && recorder.wantsAudio() && total <= recordOut.getNumSamples();
+
     for (int pos = 0; pos < total;)
     {
         int len = total - pos;
@@ -346,6 +352,22 @@ void SF2AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                     d[i] *= static_cast<float> (g);
                 }
             }
+
+            // The recorded output gets the same fades as what is heard.
+            if (recordBlock)
+            {
+                for (int ch = 0; ch < getRecordOutputChannels(); ++ch)
+                {
+                    float* d = recordOut.getWritePointer (ch, pos);
+                    for (int i = 0; i < len; ++i)
+                    {
+                        const double t = (jumpPos + i + 1) * inv;
+                        const double g = jump == Jump::hold ? 0.0
+                                       : 0.5 - 0.5 * std::cos (juce::MathConstants<double>::pi * (jump == Jump::fadeIn ? t : 1.0 - t));
+                        d[i] *= static_cast<float> (g);
+                    }
+                }
+            }
         }
 
         pos += len;
@@ -377,6 +399,24 @@ void SF2AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     }
 
     wantedLatency.store (engine.getLatencySamples (params), std::memory_order_relaxed);
+
+    if (recordBlock)
+    {
+        std::array<const float*, sf2::Recorder::micChannels> mic {};
+        std::array<const float*, sf2::Engine::maxOutputs> out {};
+        for (int c = 0; c < sf2::Recorder::micChannels; ++c)
+            mic[static_cast<std::size_t> (c)] = recordMic.getReadPointer (c);
+        const int outs = getRecordOutputChannels();
+        for (int c = 0; c < outs; ++c)
+            out[static_cast<std::size_t> (c)] = recordOut.getReadPointer (c);
+        recorder.push (mic.data(), out.data(), outs, total);
+    }
+}
+
+int SF2AudioProcessor::getRecordOutputChannels() const noexcept
+{
+    return juce::jlimit (1, juce::jmin (static_cast<int> (sf2::Engine::maxOutputs), sf2::Recorder::maxOutputChannels),
+                         standaloneLayout.size());
 }
 
 void SF2AudioProcessor::render (juce::AudioBuffer<float>& buffer, int start, int length,
@@ -572,6 +612,7 @@ void SF2AudioProcessor::processStandalone (juce::AudioBuffer<float>& buffer, int
 
     const bool mono = formatChannels == 1;
     const auto directMatrix = sf2::DirectOuts::signalMatrix (getStandaloneDirectSignal(), params);
+    const auto recordMatrix = sf2::DirectOuts::signalMatrix (getRecordMicSignal(), params);
 
     std::array<const float*, 4> ins {};
     std::array<float*, sf2::Engine::maxOutputs> outs {};
@@ -586,7 +627,20 @@ void SF2AudioProcessor::processStandalone (juce::AudioBuffer<float>& buffer, int
             outs[static_cast<std::size_t> (c)] = standaloneScratch.getWritePointer (c);
 
         directOuts.write (ins.data(), juce::jmin (numIn, 4), len);
+        recordTap.write (ins.data(), juce::jmin (numIn, 4), len);
         engine.process (ins.data(), juce::jmin (numIn, 4), outs.data(), formatChannels, len, params);
+
+        if (recordBlock)
+        {
+            // The recorder's copy of this piece: the decoded output (before routing, so channels
+            // that have no device output are still recorded) and the delayed mic channels.
+            for (int c = 0; c < formatChannels && c < recordOut.getNumChannels(); ++c)
+                recordOut.copyFrom (c, start, standaloneScratch, c, 0, len);
+            std::array<float*, sf2::Recorder::micChannels> mic {};
+            for (int c = 0; c < sf2::Recorder::micChannels; ++c)
+                mic[static_cast<std::size_t> (c)] = recordMic.getWritePointer (c, start);
+            recordTap.read (mic.data(), sf2::Recorder::micChannels, len, latency, recordMatrix);
+        }
 
         for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
             buffer.clear (ch, start, len);

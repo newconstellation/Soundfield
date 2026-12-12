@@ -567,3 +567,158 @@ TEST (MicDirectOuts, DirectOutsOnTheirOwnDeviceUseItsOutputNumbers)
     EXPECT_EQ (proc->getStandaloneMainDevice(), "SoundWire");
     EXPECT_EQ (proc->getStandaloneInputDevice(), "Dante Virtual Soundcard");
 }
+
+//==============================================================================
+// Standalone recorder: the mic file and the output file line up sample for sample, and the output
+// file holds exactly what was heard.
+
+namespace
+{
+std::unique_ptr<juce::AudioFormatReader> openWav (const juce::File& f)
+{
+    juce::WavAudioFormat wav;
+    return std::unique_ptr<juce::AudioFormatReader> (wav.createReaderFor (f.createInputStream().release(), true));
+}
+
+int peakIndex (const juce::AudioBuffer<float>& b, int channel)
+{
+    int best = 0;
+    for (int i = 1; i < b.getNumSamples(); ++i)
+        if (std::abs (b.getSample (channel, i)) > std::abs (b.getSample (channel, best)))
+            best = i;
+    return best;
+}
+} // namespace
+
+TEST (Recorder, MicAndOutputFilesAreSampleAlignedAndMatchWhatIsHeard)
+{
+    juce::TemporaryFile tempDir;
+    const auto folder = tempDir.getFile();
+    ASSERT_TRUE (folder.createDirectory().wasOk());
+
+    auto proc = makeStandalone (2);
+    set (*proc, p::limiterOn, 1.0f);                         // a latency for the mic file to match
+    proc->prepareToPlay (48000.0, 256);
+    proc->setStandaloneActiveOutputs (outputsFrom (0, 2));
+    proc->setStandaloneMainFirst (0);
+
+    sf2::Recorder::Options o;
+    o.folder = folder;
+    o.takeName = "Test";
+    o.micLabel = "Aformat";
+    o.outputLabel = "Stereo";
+    auto& rec = proc->getRecorder();
+    ASSERT_EQ (rec.start (o, 48000.0, proc->getOutputLayout()), juce::String());
+    ASSERT_TRUE (rec.isRecording());
+
+    constexpr int blocks = 12, block = 256, clickAt = 3 * block + 17;
+    juce::MidiBuffer midi;
+    juce::AudioBuffer<float> heard (2, blocks * block);
+    juce::Random random (7);
+    for (int b = 0; b < blocks; ++b)
+    {
+        juce::AudioBuffer<float> buf (4, block);
+        for (int c = 0; c < 4; ++c)
+            for (int i = 0; i < block; ++i)
+                buf.setSample (c, i, 0.001f * (random.nextFloat() - 0.5f));
+        if (clickAt / block == b)
+            for (int c = 0; c < 4; ++c)
+                buf.setSample (c, clickAt % block, 0.8f);
+        if (b == 7)
+            proc->beginParameterJump();                  // an A/B switch: its fades are recorded too
+        proc->processBlock (buf, midi);
+        for (int c = 0; c < 2; ++c)
+            heard.copyFrom (c, b * block, buf, c, 0, block);
+    }
+    const int latency = proc->getLatencySamples();
+    rec.stop();
+    EXPECT_FALSE (rec.isRecording());
+    EXPECT_FALSE (rec.hasDropped());
+
+    ASSERT_EQ (rec.getTakes().size(), 1u);
+    const auto& take = rec.getTakes().front();
+    EXPECT_EQ (take.name, "Test_T01");
+    ASSERT_EQ (take.files.size(), 2);
+    EXPECT_EQ (take.files[0].getFileName(), "Test_T01_Mic-Aformat.wav");
+    EXPECT_EQ (take.files[1].getFileName(), "Test_T01_Out-Stereo.wav");
+
+    auto mic = openWav (take.files[0]);
+    auto out = openWav (take.files[1]);
+    ASSERT_NE (mic, nullptr);
+    ASSERT_NE (out, nullptr);
+    EXPECT_EQ (mic->numChannels, 4u);
+    EXPECT_EQ (out->numChannels, 2u);
+    EXPECT_EQ (mic->bitsPerSample, 32u);
+    EXPECT_TRUE (mic->usesFloatingPointData);
+    EXPECT_EQ (mic->lengthInSamples, blocks * block);
+    EXPECT_EQ (out->lengthInSamples, blocks * block);
+    EXPECT_EQ (mic->metadataValues[juce::WavAudioFormat::bwavTimeReference],
+               out->metadataValues[juce::WavAudioFormat::bwavTimeReference]);
+
+    juce::AudioBuffer<float> micData (4, blocks * block), outData (2, blocks * block);
+    mic->read (&micData, 0, blocks * block, 0, true, true);
+    out->read (&outData, 0, blocks * block, 0, true, true);
+
+    // The mic file is the raw input, delayed by the engine's latency.
+    ASSERT_GT (latency, 0);
+    for (int c = 0; c < 4; ++c)
+        EXPECT_EQ (peakIndex (micData, c), clickAt + latency) << "mic " << c;
+
+    // The output file is exactly what played.
+    for (int c = 0; c < 2; ++c)
+        for (int i = 0; i < blocks * block; ++i)
+            ASSERT_EQ (outData.getSample (c, i), heard.getSample (c, i)) << "out " << c << " at " << i;
+
+    // The next take numbers itself on.
+    EXPECT_EQ (sf2::Recorder::nextTakeNumber (folder, "Test"), 2);
+    folder.deleteRecursively();
+}
+
+TEST (Recorder, TwentyFourBitAndOutputOnly)
+{
+    juce::TemporaryFile tempDir;
+    const auto folder = tempDir.getFile().getChildFile ("new folder");   // created on start
+
+    auto proc = makeStandalone (2);
+    proc->prepareToPlay (48000.0, 256);
+    proc->setStandaloneActiveOutputs (outputsFrom (0, 2));
+
+    sf2::Recorder::Options o;
+    o.folder = folder;
+    o.takeName = "a/b: c";
+    o.recordMic = false;
+    o.floatSamples = false;
+    auto& rec = proc->getRecorder();
+    ASSERT_EQ (rec.start (o, 48000.0, proc->getOutputLayout()), juce::String());
+    runDc (*proc, 2);
+    rec.stop();
+
+    ASSERT_EQ (rec.getTakes().front().files.size(), 1);
+    const auto file = rec.getTakes().front().files[0];
+    EXPECT_EQ (file.getParentDirectory(), folder);
+    EXPECT_FALSE (file.getFileName().containsAnyOf ("/:"));
+    auto reader = openWav (file);
+    ASSERT_NE (reader, nullptr);
+    EXPECT_EQ (reader->bitsPerSample, 24u);
+    EXPECT_EQ (reader->lengthInSamples, 8 * 256);
+
+    // Nothing to record is an error, not an empty take.
+    o.recordOutput = false;
+    EXPECT_NE (rec.start (o, 48000.0, proc->getOutputLayout()), juce::String());
+    EXPECT_FALSE (rec.isRecording());
+    tempDir.getFile().deleteRecursively();
+}
+
+TEST (Recorder, PluginNeverFeedsTheRecorder)
+{
+    auto proc = makeProcessor();
+    ASSERT_FALSE (proc->isStandalone());
+    proc->prepareToPlay (48000.0, 256);
+    proc->getRecorder().setMetering (true);
+    juce::MidiBuffer midi;
+    juce::AudioBuffer<float> buf (4, 256);
+    for (int c = 0; c < 4; ++c)
+        juce::FloatVectorOperations::fill (buf.getWritePointer (c), 0.5f, 256);
+    proc->processBlock (buf, midi);
+    EXPECT_EQ (proc->getRecorder().takeMicPeak (0), 0.0f);
+}

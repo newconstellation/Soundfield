@@ -7,6 +7,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "RecorderPanel.h"
 #include "Routing.h"
 
 class SF2AudioProcessor;
@@ -23,7 +24,8 @@ public:
     static constexpr int height = 48;
 
     DeviceBar (juce::AudioDeviceManager&, SF2AudioProcessor*, RoutingController*, juce::Value muteInput,
-               std::function<void()> showSettings, std::function<void()> showRouting);
+               std::function<void()> showSettings, std::function<void()> showRouting,
+               std::function<void()> showRecorder);
     ~DeviceBar() override;
 
     void paint (juce::Graphics&) override;
@@ -57,6 +59,7 @@ private:
     juce::TextButton muteButton { "Mute input" }, settingsButton { "Audio Settings..." };
     juce::TextButton fixButton;
     RoutingButton routingButton;
+    RecordButton recordButton;
 
     juce::Rectangle<int> inputHeading, outputHeading, statusArea;
     juce::String status, warning;

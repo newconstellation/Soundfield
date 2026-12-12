@@ -13,6 +13,7 @@
 #include "ControlCommands.h"
 #include "DeviceBar.h"
 #include "MicPermission.h"
+#include "RecorderPanel.h"
 #include "Routing.h"
 #include "../Look.h"
 #include "../PluginProcessor.h"
@@ -33,7 +34,9 @@ namespace command
         muteInput,
         savePresetAs,
         routing,
-        directOuts
+        directOuts,
+        record,
+        recorderWindow
     };
 }
 
@@ -49,7 +52,8 @@ public:
           routing (makeController (h)),
           bar (h.deviceManager, sf2Processor(), routing.get(), h.getMuteInputValue(),
                [this] { showAudioSettings (holder.deviceManager, lookAndFeel); },
-               [this] { openRouting(); })
+               [this] { openRouting(); },
+               [this] { openRecorder(); })
     {
         bar.setLookAndFeel (&look);
         addAndMakeVisible (bar);
@@ -59,6 +63,7 @@ public:
     ~AppContent() override
     {
         delete routingWindow.getComponent();
+        delete recorderWindow.getComponent();
         routing = nullptr;
         deleteEditor();
         bar.setLookAndFeel (nullptr);
@@ -68,6 +73,12 @@ public:
     {
         if (auto* p = sf2Processor(); p != nullptr && routing != nullptr)
             showRouting (*routing, *p, lookAndFeel, routingWindow);
+    }
+
+    void openRecorder()
+    {
+        if (auto* p = sf2Processor())
+            showRecorder (*p, holder.settings.get(), lookAndFeel, recorderWindow);
     }
 
     RoutingController* getRouting() const noexcept { return routing.get(); }
@@ -125,7 +136,7 @@ private:
     std::unique_ptr<RoutingController> routing;
     DeviceBar bar;
     std::unique_ptr<juce::AudioProcessorEditor> editor;
-    juce::Component::SafePointer<juce::DocumentWindow> routingWindow;
+    juce::Component::SafePointer<juce::DocumentWindow> routingWindow, recorderWindow;
 };
 
 //==============================================================================
@@ -167,6 +178,8 @@ public:
     ~MainWindow() override
     {
         settings.setValue ("windowState", getWindowStateAsString());
+        if (auto* p = sf2Processor())
+            p->getRecorder().stop();   // finish the files before the audio stops
        #if JUCE_MAC
         juce::MenuBarModel::setMacMainMenu (nullptr);
        #else
@@ -196,6 +209,9 @@ public:
             m.addCommandItem (&commands, command::savePreset);
             m.addCommandItem (&commands, command::savePresetAs);
             m.addCommandItem (&commands, command::openPreset);
+            m.addSeparator();
+            m.addCommandItem (&commands, command::record);
+            m.addCommandItem (&commands, command::recorderWindow);
             m.addSeparator();
             m.addCommandItem (&commands, command::resetToDefault);
            #if ! JUCE_MAC
@@ -251,7 +267,7 @@ public:
     {
         ids.addArray ({ command::about, command::audioSettings, command::openPreset, command::savePreset,
                         command::savePresetAs, command::resetToDefault, command::muteInput,
-                        command::routing, command::directOuts });
+                        command::routing, command::directOuts, command::record, command::recorderWindow });
         ids.addArray (control::allCommands());
     }
 
@@ -311,6 +327,21 @@ public:
                 info.setTicked (p != nullptr && p->getStandaloneRouting().directOn);
                 break;
             }
+            case command::record:
+            {
+                auto* p = sf2Processor();
+                const bool rec = p != nullptr && p->getRecorder().isRecording();
+                info.setInfo (rec ? "Stop Recording" : "Start Recording",
+                              "Record the mic channels and the output to files", "File", 0);
+                info.addDefaultKeypress ('r', ModifierKeys::ctrlModifier | ModifierKeys::altModifier | ModifierKeys::commandModifier);
+                info.setActive (p != nullptr);
+                break;
+            }
+            case command::recorderWindow:
+                info.setInfo ("Recorder...", "Take name, folder, file format and recent takes", "File", 0);
+                info.addDefaultKeypress ('r', ModifierKeys::commandModifier | ModifierKeys::shiftModifier);
+                info.setActive (sf2Processor() != nullptr);
+                break;
             case command::muteInput:
                 info.setInfo ("Mute Input", "Silence the mic", "Audio", 0);
                 info.setTicked (holder->getMuteInputValue().getValue());
@@ -363,6 +394,18 @@ public:
                     return true;
                 }
                 return false;
+            case command::record:
+                if (auto* p = sf2Processor())
+                {
+                    toggleRecording (*p, holder->settings.get());
+                    commands.commandStatusChanged();
+                    return true;
+                }
+                return false;
+            case command::recorderWindow:
+                if (auto* content = dynamic_cast<AppContent*> (getContentComponent()))
+                    content->openRecorder();
+                return true;
             case command::muteInput:
             {
                 auto& v = holder->getMuteInputValue();
@@ -393,6 +436,8 @@ private:
 
     void resetToDefault()
     {
+        if (auto* p = sf2Processor())
+            p->getRecorder().stop();
         holder->stopPlaying();
         clearContentComponent();
         holder->deletePlugin();
