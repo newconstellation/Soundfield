@@ -233,10 +233,21 @@ void OrientationView::paint (juce::Graphics& g)
     }
 }
 
+juce::Point<float> OrientationView::ballCentre() const
+{
+    return drawArea().toFloat().getCentre();
+}
+
+float OrientationView::ballRadius() const
+{
+    const auto area = drawArea().toFloat();
+    return juce::jmin (area.getWidth(), area.getHeight()) * 0.5f / 1.2f;   // room for the arrow and the labels
+}
+
 void OrientationView::paintBall (juce::Graphics& g, juce::Rectangle<float> area) const
 {
     const float size = juce::jmin (area.getWidth(), area.getHeight());
-    const float radius = size * 0.5f / 1.2f;   // room for the arrow and the labels
+    const float radius = size * 0.5f / 1.2f;   // room for the arrow and the labels (matches ballRadius)
     const Camera cam (area.getCentre(), radius);
 
     const float yawR = rad (value (0)), pitchR = rad (value (1)), rollR = rad (value (2));
@@ -449,6 +460,30 @@ int OrientationView::dialAt (juce::Point<float> pos) const
     return -1;
 }
 
+bool OrientationView::isOnControl (juce::Point<float> pos) const
+{
+    if (pos.y < static_cast<float> (headerHeight))
+        return false;
+
+    if (look == Look::Split)
+    {
+        const int a = dialAt (pos);
+        if (a < 0)
+            return false;
+        const auto dial = dialFor (a);
+        const float d = pos.getDistanceFrom (dial.getCentre());
+        return d >= 8.0f && d <= dial.getWidth() * 0.5f;
+    }
+
+    return pos.getDistanceFrom (ballCentre()) <= ballRadius();
+}
+
+void OrientationView::mouseMove (const juce::MouseEvent& e)
+{
+    setMouseCursor (isOnControl (e.position) ? juce::MouseCursor::DraggingHandCursor
+                                             : juce::MouseCursor::NormalCursor);
+}
+
 float OrientationView::angleForDial (int axis, juce::Point<float> pos) const
 {
     const auto c = dialFor (axis).getCentre();
@@ -462,7 +497,8 @@ float OrientationView::angleForDial (int axis, juce::Point<float> pos) const
 
 void OrientationView::mouseDown (const juce::MouseEvent& e)
 {
-    if (e.position.y < static_cast<float> (headerHeight))
+    armed = isOnControl (e.position);
+    if (! armed)
         return;
 
     auto begin = [this] (int a)
@@ -477,8 +513,6 @@ void OrientationView::mouseDown (const juce::MouseEvent& e)
     if (look == Look::Split)
     {
         dragAxis = dialAt (e.position);
-        if (dragAxis < 0 || e.position.getDistanceFrom (dialFor (dragAxis).getCentre()) < 8.0f)
-            return;
         begin (dragAxis);
         setValue (dragAxis, angleForDial (dragAxis, e.position));
         return;
@@ -493,6 +527,9 @@ void OrientationView::mouseDown (const juce::MouseEvent& e)
 
 void OrientationView::mouseDrag (const juce::MouseEvent& e)
 {
+    if (! armed)
+        return;
+
     if (look == Look::Split)
     {
         if (dragAxis >= 0 && inGesture[static_cast<std::size_t> (dragAxis)]
@@ -500,6 +537,10 @@ void OrientationView::mouseDrag (const juce::MouseEvent& e)
             setValue (dragAxis, angleForDial (dragAxis, e.position));
         return;
     }
+
+    // A plain click (or a hand wobble) on the ball changes nothing; only a real drag does.
+    if (! e.mouseWasDraggedSinceMouseDown())
+        return;
 
     // Half a degree per pixel; Shift for fine control.
     const float k = e.mods.isShiftDown() ? 0.1f : 0.5f;
@@ -521,11 +562,12 @@ void OrientationView::mouseUp (const juce::MouseEvent&)
         }
     }
     dragAxis = -1;
+    armed = false;
 }
 
 void OrientationView::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if (e.position.y < static_cast<float> (headerHeight))
+    if (! isOnControl (e.position))
         return;
 
     // 2D: zero that view. 3D: zero all three.

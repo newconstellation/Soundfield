@@ -133,6 +133,7 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
 
 private:
     juce::Rectangle<float> mapArea() const;
@@ -145,6 +146,7 @@ private:
     juce::Image image;
     std::vector<SF2AudioProcessor::Marker> markers;
     float dragYaw = 0.0f, dragPitch = 0.0f;
+    bool dragging = false;   // the press landed on the map itself, not the labels around it
 };
 
 class SF2AudioProcessorEditor final : public juce::AudioProcessorEditor,
