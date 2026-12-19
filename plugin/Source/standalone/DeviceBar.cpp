@@ -39,8 +39,8 @@ juce::String applySetup (juce::AudioDeviceManager& dm, const juce::AudioDeviceMa
 //==============================================================================
 DeviceBar::DeviceBar (juce::AudioDeviceManager& dm, SF2AudioProcessor* p, RoutingController* r, juce::Value muteInput,
                       std::function<void()> showSettings, std::function<void()> showRouting,
-                      std::function<void()> showRecorder)
-    : devices (dm), processor (p), routing (r), mute (muteInput), routingButton (p), recordButton (p)
+                      std::function<void()> showRecorder, std::function<void()> showPlayer)
+    : devices (dm), processor (p), routing (r), mute (muteInput), routingButton (p), recordButton (p), playbackChip (p)
 {
     setOpaque (true);
 
@@ -76,6 +76,13 @@ DeviceBar::DeviceBar (juce::AudioDeviceManager& dm, SF2AudioProcessor* p, Routin
 
     routingButton.onClick = std::move (showRouting);
     recordButton.onClick = std::move (showRecorder);
+    playbackChip.onClick = std::move (showPlayer);
+    playbackChip.onShowChange = [this] (bool show)
+    {
+        playbackChip.setVisible (show);
+        inputDevice.setVisible (! show);
+        inputChannels.setVisible (! show);
+    };
 
     muteButton.setClickingTogglesState (true);
     muteButton.getToggleStateValue().referTo (mute);
@@ -99,6 +106,7 @@ DeviceBar::DeviceBar (juce::AudioDeviceManager& dm, SF2AudioProcessor* p, Routin
                                                               &recordButton })
         addAndMakeVisible (c);
     addChildComponent (fixButton);
+    addChildComponent (playbackChip);
 
     devices.addChangeListener (this);
     if (routing != nullptr)
@@ -352,6 +360,7 @@ void DeviceBar::resized()
         channels.setBounds (r.removeFromLeft (channelsWidth));
     };
     side (inputHeading, inputDevice, inputChannels);
+    playbackChip.setBounds (inputDevice.getBounds().getUnion (inputChannels.getBounds()));
     r.removeFromLeft (gap);
     side (outputHeading, outputDevice, outputChannels);
 }

@@ -6,6 +6,7 @@
 #include <sf2/Engine.h>
 #include <sf2/OutputRouting.h>
 
+#include "Player.h"
 #include "Presets.h"
 #include "Recorder.h"
 
@@ -161,6 +162,38 @@ public:
     /** Channels the output file needs for the current output format. */
     int getRecordOutputChannels() const noexcept;
 
+    /** The mic setup as the recorder stores it in a take's mic file (Player.h, TakeSetup). */
+    sf2::TakeSetup getTakeSetup (sf2::DirectSignal signal) const;
+
+    //==============================================================================
+    // Standalone player (Player.h): plays a recorded take into the engine in place of the live
+    // input. "As recorded" plays the take's output file instead of the decode, delayed by the
+    // engine's latency so the two line up; switching fades like A/B. Not in the plug-in.
+
+    sf2::Player& getPlayer() noexcept { return player; }
+
+    /** Message thread: hear the take's output file (true) or the live decode of its mic file. */
+    void setListenAsRecorded (bool shouldPlayRecording);
+    bool isListeningAsRecorded() const noexcept { return listenRecorded.load (std::memory_order_relaxed); }
+
+    /** Message thread: puts a take's mic setup on the controls (or a guess from its format), first
+        keeping the live setup aside so restoreLiveMicSetup() can put it back when playback ends.
+        Saved app state keeps the live setup while a take's is on. */
+    void applyTakeSetup (const sf2::TakeInfo&);
+    void restoreLiveMicSetup();
+    bool isTakeSetupApplied() const noexcept { return ! liveMicSetup.empty(); }
+
+    /** The engine's settings now (for Export Decode). */
+    sf2::EngineParams getEngineParams() const noexcept { return readParams(); }
+    bool isShotgunOn() const noexcept { return shotgunOn->load() > 0.5f; }
+    juce::File getSofaFile() const { return sofaFile; }
+
+    /** Sets up an engine to decode to a layout, as the processor does its own. */
+    static void configureEngine (sf2::Engine&, const juce::AudioChannelSet& layout, bool bFormatFuMa);
+
+    /** The channel layout of an Output menu entry. */
+    static juce::AudioChannelSet getStandaloneOutputLayout (int index);
+
 private:
     static constexpr int stateVersion = 2;
 
@@ -168,6 +201,7 @@ private:
     void render (juce::AudioBuffer<float>&, int start, int length, const sf2::EngineParams&) noexcept;
     void processStandalone (juce::AudioBuffer<float>&, int start, int length, int numIn, int numOut,
                             const sf2::EngineParams&) noexcept;
+    void playReference (int start, int length, int formatChannels, int latency) noexcept;
     void timerCallback() override;
     sf2::EngineParams readParams() const noexcept;
     /** False for output channels that carry the mic direct outs, which A/B fades leave alone. */
@@ -208,6 +242,17 @@ private:
     juce::AudioBuffer<float> recordMic, recordOut;
     std::atomic<int> recordSignal { 0 };
     bool recordBlock = false;        // audio thread: this block goes to the recorder
+
+    // Standalone player. playIn/playRef hold this block's take audio; refRing delays the output
+    // file by the engine's latency so "As recorded" lines up with the decode.
+    sf2::Player player;
+    juce::AudioBuffer<float> playIn, playRef, refRing;
+    int refRingPos = 0;
+    std::atomic<bool> listenRecorded { false };
+    bool playBlock = false;          // audio thread: this block plays the take
+    bool renderRecorded = false;     // audio thread: the piece being rendered plays the output file
+    bool lastRecorded = false, heldRecorded = false;
+    std::vector<float> liveMicSetup; // message thread: the live setup while a take's is applied
 
     std::atomic<float>* inputFormat = nullptr;
     std::atomic<float>* micModel = nullptr;

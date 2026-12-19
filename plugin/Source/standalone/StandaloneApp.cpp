@@ -13,6 +13,7 @@
 #include "ControlCommands.h"
 #include "DeviceBar.h"
 #include "MicPermission.h"
+#include "PlayerPanel.h"
 #include "RecorderPanel.h"
 #include "Routing.h"
 #include "../Look.h"
@@ -36,7 +37,9 @@ namespace command
         routing,
         directOuts,
         record,
-        recorderWindow
+        recorderWindow,
+        playerWindow,
+        playPause
     };
 }
 
@@ -53,7 +56,8 @@ public:
           bar (h.deviceManager, sf2Processor(), routing.get(), h.getMuteInputValue(),
                [this] { showAudioSettings (holder.deviceManager, lookAndFeel); },
                [this] { openRouting(); },
-               [this] { openRecorder(); })
+               [this] { openRecorder (0); },
+               [this] { openRecorder (1); })
     {
         bar.setLookAndFeel (&look);
         addAndMakeVisible (bar);
@@ -75,10 +79,11 @@ public:
             showRouting (*routing, *p, lookAndFeel, routingWindow);
     }
 
-    void openRecorder()
+    /** tab: 0 Record, 1 Play, -1 the last one shown. */
+    void openRecorder (int tab = -1)
     {
         if (auto* p = sf2Processor())
-            showRecorder (*p, holder.settings.get(), lookAndFeel, recorderWindow);
+            showRecorder (*p, holder.settings.get(), lookAndFeel, recorderWindow, tab);
     }
 
     RoutingController* getRouting() const noexcept { return routing.get(); }
@@ -213,6 +218,9 @@ public:
             m.addCommandItem (&commands, command::record);
             m.addCommandItem (&commands, command::recorderWindow);
             m.addSeparator();
+            m.addCommandItem (&commands, command::playPause);
+            m.addCommandItem (&commands, command::playerWindow);
+            m.addSeparator();
             m.addCommandItem (&commands, command::resetToDefault);
            #if ! JUCE_MAC
             m.addSeparator();
@@ -267,7 +275,8 @@ public:
     {
         ids.addArray ({ command::about, command::audioSettings, command::openPreset, command::savePreset,
                         command::savePresetAs, command::resetToDefault, command::muteInput,
-                        command::routing, command::directOuts, command::record, command::recorderWindow });
+                        command::routing, command::directOuts, command::record, command::recorderWindow,
+                        command::playerWindow, command::playPause });
         ids.addArray (control::allCommands());
     }
 
@@ -342,6 +351,20 @@ public:
                 info.addDefaultKeypress ('r', ModifierKeys::commandModifier | ModifierKeys::shiftModifier);
                 info.setActive (sf2Processor() != nullptr);
                 break;
+            case command::playerWindow:
+                info.setInfo ("Player...", "Play takes back through SF2", "File", 0);
+                info.addDefaultKeypress ('p', ModifierKeys::commandModifier | ModifierKeys::shiftModifier);
+                info.setActive (sf2Processor() != nullptr);
+                break;
+            case command::playPause:
+            {
+                auto* p = sf2Processor();
+                const bool playing = p != nullptr && p->getPlayer().isPlaying();
+                info.setInfo (playing ? "Pause Take" : "Play Take", "Play or pause the take in the player (the newest take if none is open)", "File", 0);
+                info.addDefaultKeypress ('p', ModifierKeys::ctrlModifier | ModifierKeys::altModifier | ModifierKeys::commandModifier);
+                info.setActive (p != nullptr);
+                break;
+            }
             case command::muteInput:
                 info.setInfo ("Mute Input", "Silence the mic", "Audio", 0);
                 info.setTicked (holder->getMuteInputValue().getValue());
@@ -403,9 +426,18 @@ public:
                 }
                 return false;
             case command::recorderWindow:
+            case command::playerWindow:
                 if (auto* content = dynamic_cast<AppContent*> (getContentComponent()))
-                    content->openRecorder();
+                    content->openRecorder (info.commandID == command::playerWindow ? 1 : 0);
                 return true;
+            case command::playPause:
+                if (auto* p = sf2Processor())
+                {
+                    togglePlayback (*p, holder->settings.get());
+                    commands.commandStatusChanged();
+                    return true;
+                }
+                return false;
             case command::muteInput:
             {
                 auto& v = holder->getMuteInputValue();

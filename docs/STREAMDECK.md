@@ -55,6 +55,7 @@ Ableton MIDI Map, Reaper Learn, ...) works with the plug-in.
 | Previous / next preset | ⌃⌥9 / ⌃⌥0 |
 | Save preset | ⌘S |
 | Start / stop recording (Recorder) | ⌃⌥⌘R |
+| Play / pause the take in the Player (the newest take if none is open) | ⌃⌥⌘P |
 
 The main page has a **Switch A/B** key (second row, first key), so comparing is one press away, and a
 **Record** key next to it that starts and stops a take in the Recorder (Next output format moved to the
@@ -62,7 +63,8 @@ third page to make room, in place of Save preset, which stays on ⌘S).
 The third page, **SF2 A/B**, has the other compare and preset keys (and Next input format, which
 moved there to make room); its first dial steps through presets
 and its press switches A/B, and the other dials repeat gain, polar pattern and stereo angle for
-level-matching and tweaking while you compare.
+level-matching and tweaking while you compare. Its **Play / pause take** key plays takes in the
+Player (it took the place of Copy to other slot, which stays on ⌃⌥⌘C).
 
 The limiter commands stay greyed out until the output limiter is in the build.
 

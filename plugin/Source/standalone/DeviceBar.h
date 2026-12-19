@@ -7,6 +7,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "PlayerPanel.h"
 #include "RecorderPanel.h"
 #include "Routing.h"
 
@@ -25,7 +26,7 @@ public:
 
     DeviceBar (juce::AudioDeviceManager&, SF2AudioProcessor*, RoutingController*, juce::Value muteInput,
                std::function<void()> showSettings, std::function<void()> showRouting,
-               std::function<void()> showRecorder);
+               std::function<void()> showRecorder, std::function<void()> showPlayer);
     ~DeviceBar() override;
 
     void paint (juce::Graphics&) override;
@@ -60,6 +61,7 @@ private:
     juce::TextButton fixButton;
     RoutingButton routingButton;
     RecordButton recordButton;
+    PlaybackChip playbackChip;       // stands in for the input choices while a take plays
 
     juce::Rectangle<int> inputHeading, outputHeading, statusArea;
     juce::String status, warning;

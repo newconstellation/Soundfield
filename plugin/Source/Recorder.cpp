@@ -89,7 +89,7 @@ juce::String Recorder::start (const Options& o, double sampleRate, const juce::A
     record.name = takeName;
 
     auto open = [&] (const juce::String& part, int channels, const juce::AudioChannelSet* layout, const juce::String& description,
-                     juce::String& error) -> std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter>
+                     const juce::String& codingHistory, juce::String& error) -> std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter>
     {
         const auto file = o.folder.getChildFile (takeName + "_" + part + ".wav");
         if (file.exists())
@@ -106,7 +106,7 @@ juce::String Recorder::start (const Options& o, double sampleRate, const juce::A
         }
 
         const auto bwav = juce::WavAudioFormat::createBWAVMetadata (description, "SF2 " JucePlugin_VersionString, takeName,
-                                                                    now, sinceMidnight, {});
+                                                                    now, sinceMidnight, codingHistory);
         std::unordered_map<juce::String, juce::String> meta;
         for (const auto& key : bwav.getAllKeys())
             meta[key] = bwav[key];
@@ -142,10 +142,11 @@ juce::String Recorder::start (const Options& o, double sampleRate, const juce::A
         thread.startThread (juce::Thread::Priority::high);
 
     if (o.recordMic)
-        next->mic = open ("Mic-" + safeFileName (o.micLabel), micChannels, nullptr, "SF2 mic channels (" + o.micLabel + ")", error);
+        next->mic = open ("Mic-" + safeFileName (o.micLabel), micChannels, nullptr, "SF2 mic channels (" + o.micLabel + ")",
+                          o.micSetup.isNotEmpty() ? o.micSetup + "\r\n" : juce::String(), error);
     if (error.isEmpty() && o.recordOutput)
     {
-        next->output = open ("Out-" + safeFileName (o.outputLabel), outputs, &outputLayout, "SF2 decoded output (" + o.outputLabel + ")", error);
+        next->output = open ("Out-" + safeFileName (o.outputLabel), outputs, &outputLayout, "SF2 decoded output (" + o.outputLabel + ")", {}, error);
         next->outputChannels = outputs;
     }
 

@@ -36,6 +36,7 @@ public:
         bool floatSamples = true;          // 32-bit float, otherwise 24-bit
         juce::String micLabel { "Aformat" };   // file name part: "Mic-<label>"
         juce::String outputLabel { "Stereo" }; // file name part: "Out-<label>"
+        juce::String micSetup;                 // written to the mic file's BWF coding history (TakeSetup)
     };
 
     /** One finished (or running) take. */
