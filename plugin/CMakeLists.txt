@@ -51,7 +51,8 @@ if(TARGET SF2_Standalone)
         Source/standalone/ControlCommands.cpp
         Source/standalone/DeviceBar.cpp
         Source/standalone/Routing.cpp
-        Source/standalone/RecorderPanel.cpp)
+        Source/standalone/RecorderPanel.cpp
+        Source/standalone/PlayerPanel.cpp)
     if(APPLE)
         target_sources(SF2_Standalone PRIVATE Source/standalone/MicPermission_mac.mm Source/standalone/CombinedDevice_mac.mm)
         target_link_libraries(SF2_Standalone PRIVATE "-framework AVFoundation")
@@ -80,6 +81,8 @@ target_sources(SF2 PRIVATE
     Source/OrientationView.cpp
     Source/PluginProcessor.cpp
     Source/Recorder.cpp
+    Source/Player.cpp
+    Source/Exporter.cpp
     Source/Parameters.cpp
     Source/Presets.cpp
     Source/PresetBar.cpp)

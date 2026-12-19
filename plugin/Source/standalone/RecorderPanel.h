@@ -61,8 +61,9 @@ private:
 /** "00:04:12" */
 juce::String formatRecordTime (double seconds);
 
-/** Opens the Recorder window, or brings it to the front. */
+/** Opens the Recorder window, or brings it to the front, on a tab: 0 Record, 1 Play (PlayerPanel.h),
+    -1 the one last shown. */
 void showRecorder (SF2AudioProcessor&, juce::PropertySet*, juce::LookAndFeel&,
-                   juce::Component::SafePointer<juce::DocumentWindow>& window);
+                   juce::Component::SafePointer<juce::DocumentWindow>& window, int tab = -1);
 
 } // namespace sf2app

@@ -1,4 +1,5 @@
 #include "RecorderPanel.h"
+#include "PlayerPanel.h"
 
 #include "../Look.h"
 #include "../Parameters.h"
@@ -50,6 +51,7 @@ sf2::Recorder::Options optionsFor (const RecorderSettings& s, const SF2AudioProc
     o.floatSamples = s.floatSamples;
     o.micLabel = micFileLabel (p, s.micSignal);
     o.outputLabel = outputFileLabel (p);
+    o.micSetup = p.getTakeSetup (static_cast<sf2::DirectSignal> (s.micSignal)).toString();
     return o;
 }
 
@@ -617,18 +619,111 @@ private:
     int slowTick = 0;
 };
 
+/** Record and Play tabs, switched by a two-way control at the top. */
+class RecorderTabs final : public juce::Component
+{
+public:
+    static constexpr int barHeight = 44;
+
+    RecorderTabs (SF2AudioProcessor& p, juce::PropertySet* props, int tab)
+        : properties (props), record (std::make_unique<RecorderPanel> (p, props)), play (createPlayerPanel (p, props))
+    {
+        setOpaque (true);
+        for (auto* b : { &recordTab, &playTab })
+        {
+            b->setClickingTogglesState (true);
+            b->setRadioGroupId (0x50);
+            addAndMakeVisible (b);
+        }
+        recordTab.setButtonText (juce::String::fromUTF8 ("\xe2\x97\x8f  Record"));
+        playTab.setButtonText (juce::String::fromUTF8 ("\xe2\x96\xb6  Play"));
+        recordTab.setTooltip ("Record takes (Cmd+Shift+R)");
+        playTab.setTooltip ("Play takes back through SF2 (Cmd+Shift+P)");
+        recordTab.onClick = playTab.onClick = [this] { show (playTab.getToggleState() ? 1 : 0); };
+
+        addChildComponent (*record);
+        addChildComponent (*play);
+        const int w = juce::jmax (record->getWidth(), play->getWidth());
+        const int h = juce::jmax (record->getHeight(), play->getHeight());
+        setSize (w, h + barHeight);
+        show (tab >= 0 ? tab : (props != nullptr ? props->getIntValue ("recorderTab", 0) : 0));
+    }
+
+    void show (int tab)
+    {
+        tab = juce::jlimit (0, 1, tab);
+        (tab == 1 ? playTab : recordTab).setToggleState (true, juce::dontSendNotification);
+        record->setVisible (tab == 0);
+        play->setVisible (tab == 1);
+        if (properties != nullptr)
+            properties->setValue ("recorderTab", tab);
+        if (auto* w = findParentComponentOfClass<juce::DocumentWindow>())
+            w->setName (tab == 1 ? "Player" : "Recorder");
+        if (tab == 1 && isShowing())
+            play->grabKeyboardFocus();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (colour::shell);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds();
+        auto bar = r.removeFromTop (barHeight).withSizeKeepingCentre (240, 28).translated (0, 6);
+        recordTab.setBounds (bar.removeFromLeft (120));
+        playTab.setBounds (bar);
+        record->setBounds (r);
+        play->setBounds (r);
+    }
+
+private:
+    /** One side of the tab switch. */
+    class Tab final : public juce::Button
+    {
+    public:
+        Tab (bool left, juce::Colour c) : juce::Button ({}), isLeft (left), tint (c) {}
+
+        void paintButton (juce::Graphics& g, bool highlighted, bool) override
+        {
+            auto r = getLocalBounds().toFloat().reduced (0.5f);
+            const bool on = getToggleState();
+            juce::Path shape;
+            shape.addRoundedRectangle (r.getX(), r.getY(), r.getWidth(), r.getHeight(), space::radius, space::radius,
+                                       isLeft, ! isLeft, isLeft, ! isLeft);
+            g.setColour (on ? colour::raised.brighter (0.12f) : (highlighted ? colour::raised : colour::panel));
+            g.fillPath (shape);
+            g.setColour (colour::line);
+            g.strokePath (shape, juce::PathStrokeType (1.0f));
+            g.setColour (on ? tint : colour::dim);
+            g.setFont (uiFont (13.0f, on));
+            g.drawText (getButtonText(), getLocalBounds(), juce::Justification::centred);
+        }
+
+    private:
+        bool isLeft;
+        juce::Colour tint;
+    };
+
+    juce::PropertySet* properties;
+    std::unique_ptr<juce::Component> record, play;
+    Tab recordTab { true, recordRed }, playTab { false, colour::direct };
+};
+
 class RecorderWindow final : public juce::DocumentWindow
 {
 public:
-    RecorderWindow (SF2AudioProcessor& p, juce::PropertySet* props, juce::LookAndFeel& look)
+    RecorderWindow (SF2AudioProcessor& p, juce::PropertySet* props, juce::LookAndFeel& look, int tab)
         : DocumentWindow ("Recorder", colour::shell, closeButton)
     {
         setUsingNativeTitleBar (true);
-        auto* panel = new RecorderPanel (p, props);
-        panel->setLookAndFeel (&look);
-        setContentOwned (panel, true);
+        tabs = new RecorderTabs (p, props, tab);
+        tabs->setLookAndFeel (&look);
+        setContentOwned (tabs, true);
         setResizable (false, false);
         centreWithSize (getWidth(), getHeight());
+        tabs->show (tab >= 0 ? tab : (props != nullptr ? props->getIntValue ("recorderTab", 0) : 0));
     }
 
     ~RecorderWindow() override
@@ -636,6 +731,8 @@ public:
         if (auto* c = getContentComponent())
             c->setLookAndFeel (nullptr);
     }
+
+    void showTab (int tab) { if (tab >= 0) tabs->show (tab); }
 
     void closeButtonPressed() override { delete this; }
 
@@ -648,6 +745,9 @@ public:
         }
         return DocumentWindow::keyPressed (key);
     }
+
+private:
+    RecorderTabs* tabs = nullptr;
 };
 } // namespace
 
@@ -831,12 +931,16 @@ void RecordButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
 }
 
 void showRecorder (SF2AudioProcessor& p, juce::PropertySet* props, juce::LookAndFeel& look,
-                   juce::Component::SafePointer<juce::DocumentWindow>& window)
+                   juce::Component::SafePointer<juce::DocumentWindow>& window, int tab)
 {
     if (window == nullptr)
     {
-        window = new RecorderWindow (p, props, look);
+        window = new RecorderWindow (p, props, look, tab);
         window->setVisible (true);
+    }
+    else if (auto* w = dynamic_cast<RecorderWindow*> (window.getComponent()))
+    {
+        w->showTab (tab);
     }
     window->toFront (true);
 }

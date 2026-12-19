@@ -189,22 +189,33 @@ void SF2AudioProcessor::configureEngineForLayout()
 {
     const auto out = getOutputLayout();
     outputIsBFormat = (out == juce::AudioChannelSet::ambisonic (1));
+    configureEngine (engine, out, bFormatOut->load() > 0.5f);
+}
 
-    if (outputIsBFormat)
+void SF2AudioProcessor::configureEngine (sf2::Engine& e, const juce::AudioChannelSet& out, bool bFormatFuMa)
+{
+    if (out == juce::AudioChannelSet::ambisonic (1))
     {
-        engine.setOutputLayout (bFormatOut->load() > 0.5f ? sf2::OutputMode::FuMa : sf2::OutputMode::AmbiX);
+        e.setOutputLayout (bFormatFuMa ? sf2::OutputMode::FuMa : sf2::OutputMode::AmbiX);
     }
     else if (out == juce::AudioChannelSet::stereo())
     {
-        engine.setOutputLayout (sf2::OutputMode::Stereo);
+        e.setOutputLayout (sf2::OutputMode::Stereo);
     }
     else
     {
         std::vector<sf2::Speaker> speakers;
         for (auto type : out.getChannelTypes())
             speakers.push_back (sf2::speakerForRole (roleFor (type).value_or (sf2::SpeakerRole::Centre)));
-        engine.setOutputLayout (sf2::OutputMode::Speakers, speakers);
+        e.setOutputLayout (sf2::OutputMode::Speakers, speakers);
     }
+}
+
+juce::AudioChannelSet SF2AudioProcessor::getStandaloneOutputLayout (int index)
+{
+    const auto& list = standaloneOutputs();
+    return index >= 0 && index < static_cast<int> (list.size()) ? list[static_cast<std::size_t> (index)].set
+                                                                 : juce::AudioChannelSet::stereo();
 }
 
 void SF2AudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
@@ -220,6 +231,12 @@ void SF2AudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
         recordTap.prepare (sampleRate, samplesPerBlock);
         recordMic.setSize (sf2::Recorder::micChannels, juce::jmax (1, samplesPerBlock));
         recordOut.setSize (sf2::Engine::maxOutputs, juce::jmax (1, samplesPerBlock));
+        playIn.setSize (sf2::Player::micChannels, juce::jmax (1, samplesPerBlock));
+        playRef.setSize (sf2::Player::maxReferenceChannels, juce::jmax (1, samplesPerBlock));
+        refRing.setSize (sf2::Player::maxReferenceChannels, 1 << 15);
+        refRing.clear();
+        refRingPos = 0;
+        player.setDeviceRate (sampleRate);
     }
     prepared = true;
     engine.setShotgunEnabled (shotgunOn->load() > 0.5f);
@@ -237,6 +254,7 @@ void SF2AudioProcessor::reset()
     jump = Jump::none;
     directOuts.reset();
     recordTap.reset();
+    refRing.clear();
 }
 
 sf2::EngineParams SF2AudioProcessor::readParams() const noexcept
@@ -285,6 +303,7 @@ void SF2AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     // changes them, so any block that sees a new value also sees the flag.
     const auto params = readParams();
     const bool shotgun = shotgunOn->load() > 0.5f;
+    const bool recorded = listenRecorded.load (std::memory_order_relaxed);
 
     if (jumpRequested.exchange (false, std::memory_order_acq_rel))
     {
@@ -295,12 +314,14 @@ void SF2AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
                 jumpPos = 0;
                 heldParams = lastParams;
                 heldShotgun = lastShotgun;
+                heldRecorded = lastRecorded;
                 break;
             case Jump::fadeIn:    // fade back out from where the fade-in had got to
                 jump = Jump::fadeOut;
                 jumpPos = jumpLength - jumpPos;
                 heldParams = lastParams;
                 heldShotgun = lastShotgun;
+                heldRecorded = lastRecorded;
                 break;
             case Jump::hold:      // already silent: start the pause again for the newest settings
                 engine.setShotgunEnabled (shotgun);
@@ -318,6 +339,11 @@ void SF2AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     const int total = buffer.getNumSamples();
     recordBlock = isStandalone() && prepared && recorder.wantsAudio() && total <= recordOut.getNumSamples();
 
+    // A take playing replaces the live input for the whole block.
+    playBlock = isStandalone() && prepared && player.isEngaged() && total <= playIn.getNumSamples();
+    if (playBlock)
+        player.pull (playIn.getArrayOfWritePointers(), playRef.getArrayOfWritePointers(), playRef.getNumChannels(), total);
+
     for (int pos = 0; pos < total;)
     {
         int len = total - pos;
@@ -329,10 +355,12 @@ void SF2AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         // Shotgun, spacing correction, Live mode, the limiter and the stereo type change the latency;
         // the engine handles the switch in real time and the timer reports the new latency to the host.
         engine.setShotgunEnabled (old ? heldShotgun : shotgun);
+        renderRecorded = old ? heldRecorded : recorded;
         if (len > 0)
             render (buffer, pos, len, p);
         lastParams = p;
         lastShotgun = old ? heldShotgun : shotgun;
+        lastRecorded = renderRecorded;
 
         if (jump != Jump::none && len > 0)
         {
@@ -590,6 +618,8 @@ void SF2AudioProcessor::processStandalone (juce::AudioBuffer<float>& buffer, int
     // outputs; a main channel that wants one of them stays silent.
     const int formatChannels = juce::jmin (standaloneLayout.size(), standaloneScratch.getNumChannels());
     const int chunk = juce::jmax (1, standaloneScratch.getNumSamples());
+    if (playBlock)
+        numIn = 4;   // the take's four channels stand in for the device's inputs
     const int latency = wantedLatency.load (std::memory_order_relaxed);
     auto settings = getStandaloneDeviceRouting();
     settings.mainChannels = juce::jmax (1, formatChannels);
@@ -622,13 +652,16 @@ void SF2AudioProcessor::processStandalone (juce::AudioBuffer<float>& buffer, int
     {
         const int len = juce::jmin (chunk, begin + length - start);
         for (int c = 0; c < numIn && c < 4; ++c)
-            ins[static_cast<std::size_t> (c)] = buffer.getReadPointer (c, start);
+            ins[static_cast<std::size_t> (c)] = playBlock ? playIn.getReadPointer (c, start) : buffer.getReadPointer (c, start);
         for (int c = 0; c < formatChannels; ++c)
             outs[static_cast<std::size_t> (c)] = standaloneScratch.getWritePointer (c);
 
         directOuts.write (ins.data(), juce::jmin (numIn, 4), len);
         recordTap.write (ins.data(), juce::jmin (numIn, 4), len);
         engine.process (ins.data(), juce::jmin (numIn, 4), outs.data(), formatChannels, len, params);
+
+        if (playBlock)
+            playReference (start, len, formatChannels, latency);
 
         if (recordBlock)
         {
@@ -674,6 +707,104 @@ void SF2AudioProcessor::processStandalone (juce::AudioBuffer<float>& buffer, int
                 }
         }
     }
+}
+
+void SF2AudioProcessor::playReference (int start, int len, int formatChannels, int latency) noexcept
+{
+    // The output file goes through a delay as long as the engine's latency, so it lines up with
+    // the decode of the mic file (which the recorder delayed by the same amount). The ring is kept
+    // filled whichever is heard, so switching lines up at once.
+    const int size = refRing.getNumSamples();
+    const int refs = juce::jmin (player.getReferenceChannels(), refRing.getNumChannels());
+    if (refs <= 0 || size <= len)
+        return;
+
+    for (int c = 0; c < refs; ++c)
+    {
+        const int first = juce::jmin (len, size - refRingPos);
+        refRing.copyFrom (c, refRingPos, playRef, c, start, first);
+        if (first < len)
+            refRing.copyFrom (c, 0, playRef, c, start + first, len - first);
+    }
+
+    if (renderRecorded)
+    {
+        const int delay = juce::jlimit (0, size - len, latency);
+        const int from = (refRingPos - delay + size) % size;
+        for (int c = 0; c < formatChannels; ++c)
+        {
+            if (c >= refs)
+            {
+                standaloneScratch.clear (c, 0, len);
+                continue;
+            }
+            const int first = juce::jmin (len, size - from);
+            standaloneScratch.copyFrom (c, 0, refRing, c, from, first);
+            if (first < len)
+                standaloneScratch.copyFrom (c, first, refRing, c, 0, len - first);
+        }
+    }
+    refRingPos = (refRingPos + len) % size;
+}
+
+sf2::TakeSetup SF2AudioProcessor::getTakeSetup (sf2::DirectSignal signal) const
+{
+    sf2::TakeSetup t;
+    t.signal = static_cast<int> (signal);
+    for (const auto& id : sf2::presets::setupParameterIds())
+        if (auto* v = apvts.getRawParameterValue (id))
+            t.values.emplace_back (id, v->load());
+    return t;
+}
+
+void SF2AudioProcessor::setListenAsRecorded (bool shouldPlayRecording)
+{
+    if (shouldPlayRecording == listenRecorded.load())
+        return;
+    beginParameterJump();   // the flag first, so the change happens inside the fade
+    listenRecorded.store (shouldPlayRecording, std::memory_order_relaxed);
+}
+
+void SF2AudioProcessor::applyTakeSetup (const sf2::TakeInfo& take)
+{
+    const auto& ids = sf2::presets::setupParameterIds();
+    if (liveMicSetup.empty())
+        for (const auto& id : ids)
+            liveMicSetup.push_back (apvts.getRawParameterValue (id)->load());
+
+    auto setParam = [this] (const juce::String& id, float value)
+    {
+        if (auto* rp = apvts.getParameter (id))
+            rp->setValueNotifyingHost (rp->convertTo0to1 (value));
+    };
+
+    beginParameterJump();
+    if (take.setup.has_value())
+        for (const auto& [id, value] : take.setup->values)
+            if (ids.contains (id))
+                setParam (id, value);
+
+    // What the file carries decides the input format (a B-format mic file was converted before
+    // mounting and rotation, so the saved mounting still applies).
+    switch (take.format)
+    {
+        case sf2::TakeFormat::aFormat: setParam (sf2::params::inputFormat, static_cast<float> (sf2::InputFormat::AFormat)); break;
+        case sf2::TakeFormat::fuMa:    setParam (sf2::params::inputFormat, static_cast<float> (sf2::InputFormat::FuMa)); break;
+        case sf2::TakeFormat::ambiX:   setParam (sf2::params::inputFormat, static_cast<float> (sf2::InputFormat::AmbiX)); break;
+        case sf2::TakeFormat::unknown: break;
+    }
+}
+
+void SF2AudioProcessor::restoreLiveMicSetup()
+{
+    if (liveMicSetup.empty())
+        return;
+    const auto& ids = sf2::presets::setupParameterIds();
+    beginParameterJump();
+    for (int i = 0; i < ids.size() && i < static_cast<int> (liveMicSetup.size()); ++i)
+        if (auto* rp = apvts.getParameter (ids[i]))
+            rp->setValueNotifyingHost (rp->convertTo0to1 (liveMicSetup[static_cast<std::size_t> (i)]));
+    liveMicSetup.clear();
 }
 
 void SF2AudioProcessor::timerCallback()
@@ -781,6 +912,18 @@ void SF2AudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
     state.setProperty ("stateVersion", stateVersion, nullptr);
+
+    // While a take's mic setup is on the controls, save the live one: that's the rig.
+    if (! liveMicSetup.empty())
+    {
+        const auto& ids = sf2::presets::setupParameterIds();
+        for (auto child : state)
+        {
+            const int index = ids.indexOf (child.getProperty ("id").toString());
+            if (index >= 0 && index < static_cast<int> (liveMicSetup.size()))
+                child.setProperty ("value", liveMicSetup[static_cast<std::size_t> (index)], nullptr);
+        }
+    }
     state.setProperty ("sofaFile", sofaFile.getFullPathName(), nullptr);
     if (isStandalone())
     {

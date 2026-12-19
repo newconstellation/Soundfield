@@ -3,6 +3,7 @@
 #include "../plugin/Source/Parameters.h"
 #include "../plugin/Source/PluginProcessor.h"
 #include "../plugin/Source/Presets.h"
+#include "../plugin/Source/Exporter.h"
 
 #include <gtest/gtest.h>
 #include <juce_events/juce_events.h>
@@ -721,4 +722,291 @@ TEST (Recorder, PluginNeverFeedsTheRecorder)
         juce::FloatVectorOperations::fill (buf.getWritePointer (c), 0.5f, 256);
     proc->processBlock (buf, midi);
     EXPECT_EQ (proc->getRecorder().takeMicPeak (0), 0.0f);
+}
+
+//==============================================================================
+// Standalone player: a take plays back through the engine in place of the live input, lines up
+// with what was recorded, and exports.
+
+namespace
+{
+constexpr int takeBlocks = 40, takeBlock = 256, takeClick = 5 * takeBlock + 17;
+
+/** Records a take of quiet noise with a click on every capsule; returns the take's two files. */
+juce::Array<juce::File> recordTake (SF2AudioProcessor& proc, const juce::File& folder, const juce::String& name)
+{
+    sf2::Recorder::Options o;
+    o.folder = folder;
+    o.takeName = name;
+    o.micLabel = "Aformat";
+    o.outputLabel = "Stereo";
+    o.micSetup = proc.getTakeSetup (sf2::DirectSignal::Raw).toString();
+    auto& rec = proc.getRecorder();
+    EXPECT_EQ (rec.start (o, proc.getCurrentSampleRate(), proc.getOutputLayout()), juce::String());
+
+    juce::MidiBuffer midi;
+    juce::Random random (3);
+    for (int b = 0; b < takeBlocks; ++b)
+    {
+        juce::AudioBuffer<float> buf (4, takeBlock);
+        for (int c = 0; c < 4; ++c)
+            for (int i = 0; i < takeBlock; ++i)
+                buf.setSample (c, i, 0.001f * (random.nextFloat() - 0.5f));
+        if (takeClick / takeBlock == b)
+            for (int c = 0; c < 4; ++c)
+                buf.setSample (c, takeClick % takeBlock, 0.8f * static_cast<float> (c + 1) / 4.0f);
+        proc.processBlock (buf, midi);
+    }
+    rec.stop();
+    return rec.getTakes().front().files;
+}
+
+void waitForBuffer (sf2::Player& player, int samples)
+{
+    for (int i = 0; i < 400 && player.getBufferedSamples() < samples && ! player.hasReadToEnd(); ++i)
+        juce::Thread::sleep (5);
+}
+
+/** Plays blocks of silence on the device input and collects the output. */
+juce::AudioBuffer<float> playBlocks (SF2AudioProcessor& proc, int blocks, int outputs = 2)
+{
+    juce::MidiBuffer midi;
+    juce::AudioBuffer<float> heard (outputs, blocks * takeBlock);
+    for (int b = 0; b < blocks; ++b)
+    {
+        juce::AudioBuffer<float> buf (juce::jmax (4, outputs), takeBlock);
+        buf.clear();
+        for (int c = 0; c < 4; ++c)   // the live input, which playback must replace
+            juce::FloatVectorOperations::fill (buf.getWritePointer (c), 0.3f, takeBlock);
+        waitForBuffer (proc.getPlayer(), takeBlock * 2);
+        proc.processBlock (buf, midi);
+        for (int c = 0; c < outputs; ++c)
+            heard.copyFrom (c, b * takeBlock, buf, c, 0, takeBlock);
+    }
+    return heard;
+}
+
+std::unique_ptr<SF2AudioProcessor> makePlayerProcessor (double rate = 48000.0)
+{
+    auto proc = makeStandalone (2);
+    set (*proc, p::limiterOn, 1.0f);   // a latency to line things up across
+    proc->prepareToPlay (rate, takeBlock);
+    proc->setStandaloneActiveOutputs (outputsFrom (0, 2));
+    proc->setStandaloneMainFirst (0);
+    return proc;
+}
+
+juce::AudioBuffer<float> readAll (const juce::File& f)
+{
+    auto r = openWav (f);
+    juce::AudioBuffer<float> b (static_cast<int> (r->numChannels), static_cast<int> (r->lengthInSamples));
+    r->read (&b, 0, b.getNumSamples(), 0, true, true);
+    return b;
+}
+} // namespace
+
+TEST (Player, TakeSetupRoundTripsThroughTheMicFile)
+{
+    juce::TemporaryFile tempDir;
+    const auto folder = tempDir.getFile();
+    ASSERT_TRUE (folder.createDirectory().wasOk());
+
+    auto proc = makePlayerProcessor();
+    set (*proc, p::micModel, 2.0f);
+    set (*proc, p::orientation, 1.0f);
+    set (*proc, p::capsuleTrim (3), -1.5f);
+    const auto files = recordTake (*proc, folder, "Room");
+    ASSERT_EQ (files.size(), 2);
+
+    const auto info = sf2::TakeInfo::probe (files[0]);
+    EXPECT_TRUE (info.playable());
+    EXPECT_EQ (info.name, "Room_T01");
+    EXPECT_EQ (info.channels, 4);
+    EXPECT_EQ (info.length, takeBlocks * takeBlock);
+    EXPECT_EQ (info.format, sf2::TakeFormat::aFormat);
+    EXPECT_EQ (info.reference, files[1]);
+    EXPECT_EQ (info.referenceChannels, 2);
+    EXPECT_EQ (info.referenceLabel, "Stereo");
+    ASSERT_TRUE (info.setup.has_value());
+    EXPECT_EQ (info.setup->signal, 0);
+    EXPECT_FLOAT_EQ (*info.setup->get (p::micModel), 2.0f);
+    EXPECT_FLOAT_EQ (*info.setup->get (p::orientation), 1.0f);
+    EXPECT_FLOAT_EQ (*info.setup->get (p::capsuleTrim (3)), -1.5f);
+
+    const auto found = sf2::TakeInfo::findTakes (folder);
+    ASSERT_EQ (found.size(), 1);
+    EXPECT_EQ (found[0], files[0]);
+
+    // Applying it puts the take's mic setup on the controls; ending playback puts the live one back,
+    // and saved state never holds the take's.
+    set (*proc, p::micModel, 0.0f);
+    set (*proc, p::orientation, 0.0f);
+    set (*proc, p::capsuleTrim (3), 0.0f);
+    proc->applyTakeSetup (info);
+    EXPECT_FLOAT_EQ (get (*proc, p::micModel), 2.0f);
+    EXPECT_FLOAT_EQ (get (*proc, p::orientation), 1.0f);
+    EXPECT_NEAR (get (*proc, p::capsuleTrim (3)), -1.5f, 1.0e-5f);
+    const auto saved = stateOf (*proc);
+    proc->restoreLiveMicSetup();
+    EXPECT_FLOAT_EQ (get (*proc, p::micModel), 0.0f);
+    EXPECT_FLOAT_EQ (get (*proc, p::orientation), 0.0f);
+    EXPECT_NEAR (get (*proc, p::capsuleTrim (3)), 0.0f, 1.0e-5f);   // through the normalised range: not exactly 0
+    set (*proc, p::micModel, 3.0f);
+    proc->setStateInformation (saved.getData(), static_cast<int> (saved.getSize()));
+    EXPECT_FLOAT_EQ (get (*proc, p::micModel), 0.0f);
+
+    // Names alone still say the format.
+    EXPECT_EQ (sf2::TakeInfo::splitTakeName ("A_b_T03_Mic-AmbiX", "Mic").first, "A_b_T03");
+    EXPECT_EQ (sf2::TakeInfo::splitTakeName ("A_b_T03_Mic-AmbiX", "Mic").second, "AmbiX");
+    EXPECT_EQ (sf2::TakeSetup::fromString ("no setup here"), std::nullopt);
+    folder.deleteRecursively();
+}
+
+TEST (Player, PlaybackReplacesTheInputAndMatchesTheRecording)
+{
+    juce::TemporaryFile tempDir;
+    const auto folder = tempDir.getFile();
+    ASSERT_TRUE (folder.createDirectory().wasOk());
+
+    auto proc = makePlayerProcessor();
+    const auto files = recordTake (*proc, folder, "Take");
+    const int latency = proc->getLatencySamples();
+    ASSERT_GT (latency, 0);
+    proc->reset();
+
+    auto& player = proc->getPlayer();
+    ASSERT_EQ (player.open (files[0], files[1]), juce::String());
+    EXPECT_TRUE (player.isOpen());
+    EXPECT_EQ (player.getReferenceChannels(), 2);
+    EXPECT_NEAR (player.getLength(), takeBlocks * takeBlock / 48000.0, 1.0e-9);
+
+    // Open but paused: the input is silent, not the live mic.
+    const auto paused = playBlocks (*proc, 4);
+    EXPECT_EQ (paused.getMagnitude (0, 0, paused.getNumSamples()), 0.0f);
+
+    proc->reset();
+    player.play();
+    const auto heard = playBlocks (*proc, takeBlocks + 4);
+
+    // The recorded output has the click at click + latency (the mic file is delayed by it); the
+    // replay adds the latency again. Apart from the fade-in, it's the same audio.
+    const auto recorded = readAll (files[1]);
+    for (int c = 0; c < 2; ++c)
+        EXPECT_EQ (peakIndex (heard, c), peakIndex (recorded, c) + latency) << c;
+    for (int i = 1024; i < takeBlocks * takeBlock - latency; ++i)
+        ASSERT_NEAR (heard.getSample (0, i + latency), recorded.getSample (0, i), 1.0e-5f) << i;
+
+    // It stops at the end and says so.
+    EXPECT_FALSE (player.isPlaying());
+    EXPECT_TRUE (player.takeFinished());
+
+    // "As recorded" plays the output file, in line with the decode.
+    proc->reset();
+    proc->setListenAsRecorded (true);
+    player.seek (0.0);
+    player.play();
+    const auto asRecorded = playBlocks (*proc, takeBlocks + 4);
+    for (int c = 0; c < 2; ++c)
+        EXPECT_EQ (peakIndex (asRecorded, c), peakIndex (recorded, c) + latency) << c;
+    for (int i = 2048; i < takeBlocks * takeBlock - latency; ++i)
+        ASSERT_NEAR (asRecorded.getSample (1, i + latency), recorded.getSample (1, i), 1.0e-6f) << i;
+
+    // Closing gives the live input back.
+    proc->setListenAsRecorded (false);
+    player.close();
+    const auto live = playBlocks (*proc, 8);
+    EXPECT_GT (live.getMagnitude (0, 1024, 1024), 0.0f);
+    folder.deleteRecursively();
+}
+
+TEST (Player, SeekLoopAndResample)
+{
+    juce::TemporaryFile tempDir;
+    const auto folder = tempDir.getFile();
+    ASSERT_TRUE (folder.createDirectory().wasOk());
+
+    juce::File mic;
+    int recordLatency = 0;
+    {
+        auto proc = makePlayerProcessor();
+        mic = recordTake (*proc, folder, "Rate")[0];
+        recordLatency = proc->getLatencySamples();
+    }
+
+    // A 48 kHz take on a 96 kHz device takes twice as many device samples.
+    auto proc = makePlayerProcessor (96000.0);
+    auto& player = proc->getPlayer();
+    ASSERT_EQ (player.open (mic, {}), juce::String());
+    player.play();
+    const auto heard = playBlocks (*proc, 2 * takeBlocks + 4);
+    const int latency = proc->getLatencySamples();
+    const int click = peakIndex (heard, 0) - latency;   // the mic file's click is delayed by the 48 kHz latency
+    EXPECT_NEAR (click, 2 * (takeClick + recordLatency), 2);
+    EXPECT_TRUE (player.takeFinished());
+
+    // Seek, then loop a short stretch: the position stays inside it.
+    player.setLoop (true, 0.05, 0.15);
+    EXPECT_TRUE (player.isLooping());
+    player.seek (0.1);
+    EXPECT_NEAR (player.getPosition(), 0.1, 1.0e-3);
+    player.play();
+    for (int b = 0; b < 200; ++b)
+    {
+        playBlocks (*proc, 1);
+        EXPECT_GE (player.getPosition(), 0.05 - 1.0e-3);
+        EXPECT_LT (player.getPosition(), 0.15 + 1.0e-3);
+    }
+    EXPECT_TRUE (player.isPlaying());
+    EXPECT_FALSE (player.takeFinished());
+
+    // Pause fades out and holds the place.
+    player.pause();
+    playBlocks (*proc, 2);
+    EXPECT_FALSE (player.isPlaying());
+    player.close();
+    folder.deleteRecursively();
+}
+
+TEST (Player, ExportDecodeMatchesTheRecordedOutput)
+{
+    juce::TemporaryFile tempDir;
+    const auto folder = tempDir.getFile();
+    ASSERT_TRUE (folder.createDirectory().wasOk());
+
+    auto proc = makePlayerProcessor();
+    const auto files = recordTake (*proc, folder, "Export");
+
+    sf2::Exporter::Job job;
+    job.mic = files[0];
+    job.out = folder.getChildFile ("export.wav");
+    job.layout = juce::AudioChannelSet::stereo();
+    job.params = proc->getEngineParams();
+    EXPECT_EQ (sf2::Exporter::render (job, [] (float) { return true; }), juce::String());
+
+    // Latency trimmed: the export lines up with the mic file, and so with the recorded output.
+    const auto recorded = readAll (files[1]);
+    const auto exported = readAll (job.out);
+    ASSERT_EQ (exported.getNumChannels(), 2);
+    ASSERT_EQ (exported.getNumSamples(), recorded.getNumSamples());
+    for (int c = 0; c < 2; ++c)
+    {
+        EXPECT_EQ (peakIndex (exported, c), peakIndex (recorded, c));
+        // The recorded output's last `latency` samples came from input after the mic file's end.
+        for (int i = 0; i < recorded.getNumSamples() - proc->getLatencySamples(); ++i)
+            ASSERT_NEAR (exported.getSample (c, i), recorded.getSample (c, i), 2.0e-5f) << c << " at " << i;
+    }
+
+    // Any layout, and only a stretch of the take.
+    job.out = folder.getChildFile ("export-714.wav");
+    job.layout = juce::AudioChannelSet::create7point1point4();
+    job.start = 1000;
+    job.length = 2000;
+    EXPECT_EQ (sf2::Exporter::render (job, [] (float) { return true; }), juce::String());
+    const auto wide = readAll (job.out);
+    EXPECT_EQ (wide.getNumChannels(), 12);
+    EXPECT_EQ (wide.getNumSamples(), 2000);
+
+    // Never over an existing file.
+    EXPECT_NE (sf2::Exporter::render (job, [] (float) { return true; }), juce::String());
+    folder.deleteRecursively();
 }
