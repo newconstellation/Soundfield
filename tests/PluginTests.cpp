@@ -845,12 +845,12 @@ TEST (Player, TakeSetupRoundTripsThroughTheMicFile)
     proc->applyTakeSetup (info);
     EXPECT_FLOAT_EQ (get (*proc, p::micModel), 2.0f);
     EXPECT_FLOAT_EQ (get (*proc, p::orientation), 1.0f);
-    EXPECT_FLOAT_EQ (get (*proc, p::capsuleTrim (3)), -1.5f);
+    EXPECT_NEAR (get (*proc, p::capsuleTrim (3)), -1.5f, 1.0e-5f);
     const auto saved = stateOf (*proc);
     proc->restoreLiveMicSetup();
     EXPECT_FLOAT_EQ (get (*proc, p::micModel), 0.0f);
     EXPECT_FLOAT_EQ (get (*proc, p::orientation), 0.0f);
-    EXPECT_FLOAT_EQ (get (*proc, p::capsuleTrim (3)), 0.0f);
+    EXPECT_NEAR (get (*proc, p::capsuleTrim (3)), 0.0f, 1.0e-5f);   // through the normalised range: not exactly 0
     set (*proc, p::micModel, 3.0f);
     proc->setStateInformation (saved.getData(), static_cast<int> (saved.getSize()));
     EXPECT_FLOAT_EQ (get (*proc, p::micModel), 0.0f);
