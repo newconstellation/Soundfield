@@ -76,6 +76,26 @@ juce::String describeSetup (SF2AudioProcessor& p, const sf2::TakeInfo& t)
     return parts.joinIntoString (dot());
 }
 
+/** "RØDE NT-SF1 · Upright · A-format" for the live input's mic setup. */
+juce::String describeLiveSetup (SF2AudioProcessor& p)
+{
+    auto choiceText = [&p] (const juce::String& id) -> juce::String
+    {
+        auto* param = dynamic_cast<juce::AudioParameterChoice*> (p.apvts.getParameter (id));
+        if (param == nullptr)
+            return {};
+        return param->choices[juce::jlimit (0, param->choices.size() - 1, juce::roundToInt (p.getLiveMicSetupValue (id)))];
+    };
+    juce::StringArray parts;
+    const bool aFormat = juce::roundToInt (p.getLiveMicSetupValue (sf2::params::inputFormat)) == static_cast<int> (sf2::InputFormat::AFormat);
+    if (aFormat)
+        parts.add (choiceText (sf2::params::micModel));
+    parts.add (choiceText (sf2::params::orientation));
+    parts.add (choiceText (sf2::params::inputFormat));
+    parts.removeEmptyStrings();
+    return parts.joinIntoString (dot());
+}
+
 /** The newest playable take: this session's first, then today's folder. */
 std::optional<sf2::TakeInfo> newestTake (SF2AudioProcessor& p, juce::PropertySet* props)
 {
@@ -243,13 +263,27 @@ public:
         juce::Path shape;
         shape.addRoundedRectangle (r.getX(), r.getY(), r.getWidth(), r.getHeight(), space::radius, space::radius,
                                    isLeft, ! isLeft, isLeft, ! isLeft);
-        g.setColour (on && enabled ? playColour.withAlpha (0.16f) : (highlighted && enabled ? colour::raised.brighter (0.06f) : colour::raised));
+        // The side that's playing is filled solid, so which one you hear can't be mistaken.
+        g.setColour (on ? (enabled ? playColour : colour::faint)
+                        : (highlighted && enabled ? colour::raised.brighter (0.06f) : colour::raised));
         g.fillPath (shape);
-        g.setColour (on && enabled ? playColour.withAlpha (0.8f) : colour::line);
+        g.setColour (on ? (enabled ? playColour : colour::faint) : colour::line);
         g.strokePath (shape, juce::PathStrokeType (1.0f));
-        g.setColour (! enabled ? colour::faint : (on ? playColour : colour::dim));
+        g.setColour (on ? colour::well : (enabled ? colour::dim : colour::faint));
         g.setFont (uiFont (13.0f, on));
-        g.drawText (getButtonText(), getLocalBounds(), juce::Justification::centred);
+        auto textArea = getLocalBounds();
+        if (on)
+        {
+            // A tick in front of the name, as on a menu.
+            const auto tick = textArea.removeFromLeft (28).toFloat().withSizeKeepingCentre (10.0f, 8.0f).translated (8.0f, 0.0f);
+            juce::Path p;
+            p.startNewSubPath (tick.getX(), tick.getCentreY());
+            p.lineTo (tick.getX() + tick.getWidth() * 0.38f, tick.getBottom());
+            p.lineTo (tick.getRight(), tick.getY());
+            g.strokePath (p, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            textArea.removeFromRight (14);
+        }
+        g.drawText (getButtonText(), textArea, juce::Justification::centred);
     }
 
 private:
@@ -472,12 +506,14 @@ public:
         };
 
         takeSetupCard.setTooltip ("Decode with the mic, mounting and format saved in the take (or told by its file name)");
-        currentSetupCard.setTooltip ("Decode with SF2's mic setup as it is now");
-        currentSetupCard.detail = "Keep whatever SF2 is set to now";
+        currentSetupCard.setTooltip ("Decode with the mic, mounting and format you use for the live input");
         (settings.useTakeSetup ? takeSetupCard : currentSetupCard).setToggleState (true, juce::dontSendNotification);
-        takeSetupCard.onClick = currentSetupCard.onClick = [this]
+        // Each choice acts only when it's the one turned on: a radio group turns the other one off
+        // first, and reading the pair at that moment could give the opposite of what was clicked.
+        takeSetupCard.onClick    = [this] { if (takeSetupCard.getToggleState()) chooseDecode (true); };
+        currentSetupCard.onClick = [this] { if (currentSetupCard.getToggleState()) chooseDecode (false); };
+        chooseDecode = [this] (bool useTake)
         {
-            const bool useTake = takeSetupCard.getToggleState();
             if (useTake == settings.useTakeSetup)
                 return;
             settings.useTakeSetup = useTake;
@@ -487,17 +523,15 @@ public:
                 if (useTake && hasSetup (current)) processor.applyTakeSetup (current);
                 else                                processor.restoreLiveMicSetup();
             }
+            syncChoices();
             repaint();
         };
 
-        redecodeButton.setTooltip ("Decode the take's mic channels now, with SF2's settings as they are");
-        asRecordedButton.setTooltip ("Play the take's output file: what you heard when it was recorded, in sync");
+        redecodeButton.setTooltip ("Hear the take's mic channels decoded now, with SF2's settings as they are");
+        asRecordedButton.setTooltip ("Hear the take's output file: what you heard when it was recorded, in sync");
         (processor.isListeningAsRecorded() ? asRecordedButton : redecodeButton).setToggleState (true, juce::dontSendNotification);
-        redecodeButton.onClick = asRecordedButton.onClick = [this]
-        {
-            processor.setListenAsRecorded (asRecordedButton.getToggleState());
-            repaint();
-        };
+        redecodeButton.onClick   = [this] { if (redecodeButton.getToggleState()) chooseListen (false); };
+        asRecordedButton.onClick = [this] { if (asRecordedButton.getToggleState()) chooseListen (true); };
 
         exportButton.setButtonText ("Export Decode...");
         exportButton.setTooltip ("Render the take with the current settings to a new file, faster than real time");
@@ -514,18 +548,11 @@ public:
         loopOnly.setTooltip ("Export just the marked loop");
 
         addFiles.setButtonText ("Add Files...");
-        addFiles.setTooltip ("Add 4-channel WAV files to the playlist (or drop them here)");
-        addFiles.onClick = [this] { askForFiles(); };
-        openFolder.setButtonText ("Open Folder");
-        openFolder.setTooltip ("Open the folder today's takes go in");
-        openFolder.onClick = [this]
-        {
-            auto f = RecorderSettings::load (properties).folderForToday();
-            if (! f.isDirectory())
-                f = RecorderSettings::load (properties).baseFolder;
-            f.createDirectory();
-            f.startAsProcess();
-        };
+        addFiles.setTooltip ("Pick WAV files (and folders) to add to the playlist. Cmd-click or Shift-click picks several. You can also drop them here");
+        addFiles.onClick = [this] { askForFiles (false); };
+        openFolder.setButtonText ("Add Folder...");
+        openFolder.setTooltip ("Pick one or more folders: every take inside them, and in their folders, goes in the playlist");
+        openFolder.onClick = [this] { askForFiles (true); };
 
         list.setModel (this);
         list.setRowHeight (30);
@@ -583,9 +610,12 @@ public:
         juce::Path dashed;
         juce::PathStrokeType (1.0f).createDashedStroke (dashed, box, dashes, 2);
         g.fillPath (dashed);
-        g.setColour (colour::faint);
+        const bool showAdded = addedNotice.isNotEmpty() && juce::Time::getMillisecondCounter() - addedNoticeTime < 6000;
+        g.setColour (dropHover ? playColour : (showAdded ? colour::text : colour::faint));
         g.setFont (uiFont (12.0f));
-        g.drawText ("Drop 4-channel WAV files or a folder here", dropArea, juce::Justification::centred);
+        g.drawFittedText (dropHover ? juce::String ("Let go to add to the playlist")
+                                    : showAdded ? addedNotice : juce::String ("Drop 4-channel WAV files or folders here"),
+                          dropArea.reduced (8, 2), juce::Justification::centred, 2, 0.85f);
     }
 
     void resized() override
@@ -688,7 +718,14 @@ public:
 
     //==============================================================================
     // Drop files and folders on the panel.
-    bool isInterestedInFileDrag (const juce::StringArray&) override { return true; }
+    bool isInterestedInFileDrag (const juce::StringArray& files) override
+    {
+        for (const auto& path : files)
+            if (const juce::File f (path); f.isDirectory() || f.hasFileExtension ("wav"))
+                return true;
+        return false;
+    }
+    void fileDragMove (const juce::StringArray&, int, int) override { if (! dropHover) { dropHover = true; repaint(); } }
     void fileDragEnter (const juce::StringArray&, int, int) override { dropHover = true; repaint(); }
     void fileDragExit (const juce::StringArray&) override { dropHover = false; repaint(); }
     void filesDropped (const juce::StringArray& files, int, int) override
@@ -755,11 +792,17 @@ private:
         return -1;
     }
 
-    void askForFiles()
+    void askForFiles (bool foldersOnly)
     {
-        chooser = std::make_unique<juce::FileChooser> ("Add to the playlist", RecorderSettings::load (properties).baseFolder, "*.wav;*.WAV");
-        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
-                                  | juce::FileBrowserComponent::canSelectMultipleItems,
+        auto start = RecorderSettings::load (properties).baseFolder;
+        if (! start.isDirectory())
+            start = juce::File::getSpecialLocation (juce::File::userMusicDirectory);
+        chooser = std::make_unique<juce::FileChooser> (foldersOnly ? "Add folders to the playlist" : "Add takes to the playlist",
+                                                       start, foldersOnly ? juce::String() : juce::String ("*.wav;*.WAV"));
+        const int flags = juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectMultipleItems
+                        | juce::FileBrowserComponent::canSelectDirectories
+                        | (foldersOnly ? 0 : juce::FileBrowserComponent::canSelectFiles);
+        chooser->launchAsync (flags,
                               [safe = juce::Component::SafePointer<PlayerPanel> (this)] (const juce::FileChooser& fc)
                               {
                                   if (safe != nullptr && ! fc.getResults().isEmpty())
@@ -769,29 +812,89 @@ private:
 
     void addToPlaylist (const juce::Array<juce::File>& files)
     {
+        // Folders are searched all the way down (a whole recordings folder with its day folders
+        // works). A take's output file is left out: it plays as the take's "As recorded".
+        constexpr int maxAdded = 200;
         juce::Array<juce::File> wavs;
+        auto addWav = [&wavs] (const juce::File& f)
+        {
+            if (wavs.size() < maxAdded && ! wavs.contains (f))
+                wavs.add (f);
+        };
         for (const auto& f : files)
         {
             if (f.isDirectory())
             {
-                for (const auto& entry : juce::RangedDirectoryIterator (f, false, "*.wav", juce::File::findFiles))
+                for (const auto& entry : juce::RangedDirectoryIterator (f, true, "*.wav", juce::File::findFiles))
                     if (! sf2::TakeInfo::splitTakeName (entry.getFile().getFileNameWithoutExtension(), "Out").first.isNotEmpty())
-                        wavs.add (entry.getFile());
+                        addWav (entry.getFile());
             }
             else if (f.hasFileExtension ("wav"))
             {
-                wavs.add (f);
+                addWav (f);
             }
         }
-        for (const auto& f : wavs)
+
+        if (wavs.isEmpty())
         {
-            settings.addedFiles.removeString (f.getFullPathName());
-            settings.addedFiles.insert (0, f.getFullPathName());
+            showAdded ("No WAV files found in what you added");
+            return;
         }
-        while (settings.addedFiles.size() > 50)
+
+        // Newest first, in the order they were picked.
+        for (int i = wavs.size(); --i >= 0;)
+        {
+            settings.addedFiles.removeString (wavs[i].getFullPathName());
+            settings.addedFiles.insert (0, wavs[i].getFullPathName());
+        }
+        while (settings.addedFiles.size() > maxAdded)
             settings.addedFiles.remove (settings.addedFiles.size() - 1);
         save();
         rescan();
+
+        // Show where they went: select the first one (it may be listed under a recording folder).
+        for (int i = 0; i < static_cast<int> (rows.size()); ++i)
+        {
+            if (! rows[static_cast<std::size_t> (i)].isHeading() && rows[static_cast<std::size_t> (i)].take.mic == wavs.getFirst())
+            {
+                list.selectRow (i);
+                list.scrollToEnsureRowIsOnscreen (i);
+                break;
+            }
+        }
+        showAdded (wavs.size() == 1 ? "Added " + wavs.getFirst().getFileName()
+                                    : "Added " + juce::String (wavs.size()) + " files"
+                                          + (wavs.size() >= maxAdded ? " (the most it takes at once)" : juce::String()));
+    }
+
+    void chooseListen (bool asRecorded)
+    {
+        processor.setListenAsRecorded (asRecorded && player.getReferenceFile() != juce::File());
+        syncChoices();
+        repaint();
+    }
+
+    void showAdded (const juce::String& text)
+    {
+        addedNotice = text;
+        addedNoticeTime = juce::Time::getMillisecondCounter();
+        repaint (dropArea);
+    }
+
+    /** The radio buttons follow what's really happening, which the menus, the Stream Deck and
+        Back to Live Mic can change without going through them. */
+    void syncChoices()
+    {
+        auto set = [] (juce::Button& b, bool on)
+        {
+            if (b.getToggleState() != on)
+                b.setToggleState (on, juce::dontSendNotification);
+        };
+        const bool recorded = processor.isListeningAsRecorded();
+        set (asRecordedButton, recorded);
+        set (redecodeButton, ! recorded);
+        set (takeSetupCard, settings.useTakeSetup);
+        set (currentSetupCard, ! settings.useTakeSetup);
     }
 
     /** Rebuilds the playlist: this session's takes, the recent recording folders, added files. */
@@ -1025,8 +1128,10 @@ private:
         asRecordedButton.setEnabled (hasRef);
         redecodeButton.setEnabled (open);
         takeSetupCard.setEnabled (true);
-        takeSetupCard.detail = open ? (hasSetup (current) ? describeSetup (processor, current) : "Nothing saved in this file: using the current setup")
+        takeSetupCard.detail = open ? (hasSetup (current) ? describeSetup (processor, current) : "Nothing saved in this file: the live setup is used")
                                     : "Loaded when a take opens";
+        currentSetupCard.detail = describeLiveSetup (processor);
+        syncChoices();
         exportButton.setEnabled (open || exporter.isRunning());
         exportFormat.setEnabled (! exporter.isRunning());
         repaint();
@@ -1078,8 +1183,19 @@ private:
             refreshButtons();
             list.repaint();
         }
+        syncChoices();
+        if (const auto live = describeLiveSetup (processor); live != currentSetupCard.detail)
+        {
+            currentSetupCard.detail = live;
+            currentSetupCard.repaint();
+        }
         repaint (nowCard);
-        repaint (decodeCard.withTrimmedLeft (decodeCard.getWidth() / 2));
+        repaint (decodeCard);
+        if (addedNotice.isNotEmpty() && juce::Time::getMillisecondCounter() - addedNoticeTime >= 6000)
+        {
+            addedNotice.clear();
+            repaint (dropArea);
+        }
     }
 
     bool stepAndPlay()
@@ -1150,6 +1266,12 @@ private:
         exportButton.setButtonText ("Cancel Export");
         exporter.start (job);
         refreshButtons();
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        setMouseCursor (exportStatus.contains (e.getPosition()) && exportedFile.existsAsFile()
+                            ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
     }
 
     void mouseUp (const juce::MouseEvent& e) override
@@ -1245,23 +1367,40 @@ private:
         drawHeading (g, "Decode with", decodeHeading);
         drawHeading (g, "Listen to", listenHeading);
 
-        g.setColour (colour::dim);
+        const bool open = player.isOpen();
+        const bool recorded = open && processor.isListeningAsRecorded();
         g.setFont (uiFont (11.5f));
-        g.drawFittedText ("Sound settings (pattern, orientation, width, presets, A/B) stay live, so you can change them while it plays.",
-                          decodeNote, juce::Justification::topLeft, 3, 0.9f);
-
-        juce::String listen;
-        if (! player.isOpen())
-            listen = "\"As recorded\" plays the take's output file, in sync, to compare with today's decode.";
-        else if (player.getReferenceFile() == juce::File())
-            listen = "This take has no output file to compare with.";
+        if (recorded)
+        {
+            // The decode choice can't be heard while the output file plays.
+            g.setColour (colour::levelHot);
+            g.drawFittedText ("You're hearing the take as recorded, so this choice and the sound settings make no difference until you switch Listen to back to Decoded now.",
+                              decodeNote, juce::Justification::topLeft, 3, 0.9f);
+        }
         else
         {
-            listen = "\"As recorded\" plays " + player.getReferenceFile().getFileName() + " in sync.";
+            g.setColour (colour::dim);
+            g.drawFittedText ("Sound settings (pattern, orientation, width, presets, A/B) stay live, so you can change them while it plays.",
+                              decodeNote, juce::Justification::topLeft, 3, 0.9f);
+        }
+
+        // Say in words which one is playing.
+        juce::String listen;
+        if (! open)
+            listen = "Nothing playing. \"As recorded\" plays a take's output file in sync, to compare with a new decode.";
+        else if (recorded)
+            listen = "Now hearing: " + player.getReferenceFile().getFileName() + ", as recorded.";
+        else if (player.getReferenceFile() == juce::File())
+            listen = "Now hearing: the mic channels, decoded now. This take has no output file to compare with.";
+        else
+            listen = "Now hearing: the mic channels, decoded now with SF2's settings.";
+        if (recorded)
+        {
             const int fmt = processor.getRecordOutputChannels();
             if (fmt != player.getReferenceChannels())
                 listen << " It has " << player.getReferenceChannels() << " channels; the output format now has " << fmt << ".";
         }
+        g.setColour (open ? colour::text : colour::dim);
         g.drawFittedText (listen, listenNote, juce::Justification::topLeft, 2, 0.85f);
 
         g.setColour (colour::dim);
@@ -1269,9 +1408,24 @@ private:
         g.drawText ("Make a new file from this take", exportLabel, juce::Justification::centredLeft);
 
         g.setFont (uiFont (11.5f));
-        g.setColour (exportFailed ? colour::levelClip : (exportedFile.existsAsFile() ? playColour : colour::dim));
-        g.drawFittedText (exportText.isNotEmpty() ? exportText : juce::String ("Faster than real time"),
-                          exportStatus, juce::Justification::centredLeft, 1, 0.8f);
+        if (exportedFile.existsAsFile() && ! exporter.isRunning())
+        {
+            // Saved next to the take: say so, with a link that shows it in Finder.
+            auto r = exportStatus;
+            g.setColour (playColour);
+            const auto linkArea = r.removeFromRight (96);
+            g.drawText ("Show in Finder", linkArea, juce::Justification::centredRight);
+            g.fillRect (linkArea.getRight() - juce::GlyphArrangement::getStringWidthInt (uiFont (11.5f), "Show in Finder"),
+                        linkArea.getCentreY() + 7, juce::GlyphArrangement::getStringWidthInt (uiFont (11.5f), "Show in Finder"), 1);
+            g.setColour (colour::dim);
+            g.drawFittedText ("Saved next to the take", r, juce::Justification::centredLeft, 1, 0.8f);
+        }
+        else
+        {
+            g.setColour (exportFailed ? colour::levelClip : colour::dim);
+            g.drawFittedText (exportText.isNotEmpty() ? exportText : juce::String ("Saved next to the take"),
+                              exportStatus, juce::Justification::centredLeft, 1, 0.8f);
+        }
     }
 
     SF2AudioProcessor& processor;
@@ -1286,8 +1440,8 @@ private:
                 stopButton { RoundButton::Symbol::stop, "Stop" }, nextButton { RoundButton::Symbol::next, "Next" };
     juce::TextButton loopButton, liveButton;
     juce::ToggleButton playNextButton, loopOnly;
-    ChoiceCard takeSetupCard { "Mic setup saved with the take", 0x51 }, currentSetupCard { "Current mic setup", 0x51 };
-    SegmentButton redecodeButton { "Re-decode now", 0x52, true }, asRecordedButton { "As recorded", 0x52, false };
+    ChoiceCard takeSetupCard { "Mic setup saved with the take", 0x51 }, currentSetupCard { "Live mic setup", 0x51 };
+    SegmentButton redecodeButton { "Decoded now", 0x52, true }, asRecordedButton { "As recorded", 0x52, false };
     juce::TextButton exportButton, addFiles, openFolder;
     juce::ComboBox exportFormat;
     juce::ListBox list;
@@ -1300,7 +1454,9 @@ private:
     juce::Rectangle<int> listHeading, dropArea;
 
     std::array<float, sf2::Player::micChannels> meters {};
-    juce::String notice, exportText;
+    juce::String notice, exportText, addedNotice;
+    juce::uint32 addedNoticeTime = 0;
+    std::function<void (bool)> chooseDecode;
     juce::File exportedFile;
     bool exportFailed = false, dropHover = false;
     std::size_t shownTakeCount = 0;

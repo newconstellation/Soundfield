@@ -639,7 +639,10 @@ public:
         playTab.setButtonText (juce::String::fromUTF8 ("\xe2\x96\xb6  Play"));
         recordTab.setTooltip ("Record takes (Cmd+Shift+R)");
         playTab.setTooltip ("Play takes back through SF2 (Cmd+Shift+P)");
-        recordTab.onClick = playTab.onClick = [this] { show (playTab.getToggleState() ? 1 : 0); };
+        // Each side only acts when it's the one turned on. (A radio group turns the other side off
+        // first, and reading "is Play on?" at that moment sent a click on Record back to Play.)
+        recordTab.onClick = [this] { if (recordTab.getToggleState()) show (0); };
+        playTab.onClick   = [this] { if (playTab.getToggleState()) show (1); };
 
         addChildComponent (*record);
         addChildComponent (*play);
@@ -652,7 +655,8 @@ public:
     void show (int tab)
     {
         tab = juce::jlimit (0, 1, tab);
-        (tab == 1 ? playTab : recordTab).setToggleState (true, juce::dontSendNotification);
+        recordTab.setToggleState (tab == 0, juce::dontSendNotification);
+        playTab.setToggleState (tab == 1, juce::dontSendNotification);
         record->setVisible (tab == 0);
         play->setVisible (tab == 1);
         if (properties != nullptr)
@@ -866,7 +870,7 @@ RecordButton::RecordButton (SF2AudioProcessor* p)
     : juce::Button ("Record"), processor (p)
 {
     setTitle ("Recorder");
-    setTooltip ("Record the mic channels and the output to files (Ctrl+Option+Cmd+R starts and stops)");
+    setTooltip ("Open the Recorder and Player (Cmd+Shift+R records, Cmd+Shift+P plays; Ctrl+Option+Cmd+R starts and stops a take)");
     startTimerHz (4);
 }
 
@@ -902,7 +906,7 @@ void RecordButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
         g.setColour (highlighted ? colour::dim : colour::line);
         g.drawRoundedRectangle (r, space::radius, 1.0f);
 
-        const auto label = juce::String ("Rec");
+        const auto label = juce::String ("Rec / Play");
         g.setFont (uiFont (13.0f));
         const float textWidth = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), label);
         const float total = 8.0f + space::small + textWidth;

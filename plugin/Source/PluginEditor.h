@@ -147,6 +147,7 @@ private:
     std::vector<SF2AudioProcessor::Marker> markers;
     float dragYaw = 0.0f, dragPitch = 0.0f;
     bool dragging = false;   // the press landed on the map itself, not the labels around it
+    bool recentredThisPress = false;   // a double-click moved the view: ignore the rest of the press
 };
 
 class SF2AudioProcessorEditor final : public juce::AudioProcessorEditor,

@@ -270,7 +270,7 @@ SoundFieldView::SoundFieldView (juce::AudioProcessorValueTreeState& state)
 {
     setRepaintsOnMouseActivity (false);
     setTitle ("Sound field");
-    setDescription ("Live map of where sound arrives from. Drag to rotate the scene; double-click a spot to bring it to the front.");
+    setDescription ("Live map of where sound arrives from. Drag to rotate the scene; double-click a spot to bring it to the front, or the centre to reset.");
 }
 
 void SoundFieldView::setMap (const std::vector<float>& values, int width, int height)
@@ -398,6 +398,7 @@ void SoundFieldView::mouseDown (const juce::MouseEvent& e)
 {
     // Only the map itself is draggable; the labels and margins around it are not.
     dragging = mapArea().contains (e.position);
+    recentredThisPress = false;
     if (! dragging)
         return;
     dragYaw = apvts.getRawParameterValue (p::yaw)->load();
@@ -409,7 +410,7 @@ void SoundFieldView::mouseDown (const juce::MouseEvent& e)
 void SoundFieldView::mouseDrag (const juce::MouseEvent& e)
 {
     const auto r = mapArea();
-    if (! dragging || r.isEmpty() || ! e.mouseWasDraggedSinceMouseDown())
+    if (! dragging || recentredThisPress || r.isEmpty() || ! e.mouseWasDraggedSinceMouseDown())
         return;
     // Grabbing the scene: content follows the pointer.
     const float dAz = -static_cast<float> (e.getDistanceFromDragStartX()) * 360.0f / r.getWidth();
@@ -436,12 +437,16 @@ void SoundFieldView::mouseDoubleClick (const juce::MouseEvent& e)
     const float el = 90.0f - 180.0f * (e.position.y - r.getY()) / r.getHeight();
     const float y0 = apvts.getRawParameterValue (p::yaw)->load();
     const float p0 = apvts.getRawParameterValue (p::pitch)->load();
+    // A double-click on the centre cross resets Rotate and Tilt to exactly 0; anywhere else it
+    // brings that spot to the front.
+    const bool onCentre = e.position.getDistanceFrom (r.getCentre()) <= 10.0f;
     yaw->beginChangeGesture();
     pitch->beginChangeGesture();
-    setParam (yaw, wrapDegrees (y0 - az));
-    setParam (pitch, juce::jlimit (-90.0f, 90.0f, p0 - el));
+    setParam (yaw, onCentre ? 0.0f : wrapDegrees (y0 - az));
+    setParam (pitch, onCentre ? 0.0f : juce::jlimit (-90.0f, 90.0f, p0 - el));
     yaw->endChangeGesture();
     pitch->endChangeGesture();
+    recentredThisPress = true;
 }
 
 //==============================================================================

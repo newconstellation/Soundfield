@@ -497,6 +497,7 @@ float OrientationView::angleForDial (int axis, juce::Point<float> pos) const
 
 void OrientationView::mouseDown (const juce::MouseEvent& e)
 {
+    resetThisPress = false;
     armed = isOnControl (e.position);
     if (! armed)
         return;
@@ -514,7 +515,10 @@ void OrientationView::mouseDown (const juce::MouseEvent& e)
     {
         dragAxis = dialAt (e.position);
         begin (dragAxis);
-        setValue (dragAxis, angleForDial (dragAxis, e.position));
+        // The second press of a double-click doesn't jump to the pointer: the double-click is
+        // about to zero this dial.
+        if (e.getNumberOfClicks() < 2)
+            setValue (dragAxis, angleForDial (dragAxis, e.position));
         return;
     }
 
@@ -527,7 +531,8 @@ void OrientationView::mouseDown (const juce::MouseEvent& e)
 
 void OrientationView::mouseDrag (const juce::MouseEvent& e)
 {
-    if (! armed)
+    // After a double-click reset, a wobble on the second press must not move it off zero again.
+    if (! armed || resetThisPress)
         return;
 
     if (look == Look::Split)
@@ -563,6 +568,7 @@ void OrientationView::mouseUp (const juce::MouseEvent&)
     }
     dragAxis = -1;
     armed = false;
+    resetThisPress = false;
 }
 
 void OrientationView::mouseDoubleClick (const juce::MouseEvent& e)
@@ -579,8 +585,16 @@ void OrientationView::mouseDoubleClick (const juce::MouseEvent& e)
         if (only >= 0 && a != only)
             continue;
         auto* param = params[static_cast<std::size_t> (a)];
-        param->beginChangeGesture();
-        setValue (a, 0.0f);
-        param->endChangeGesture();
+        if (inGesture[static_cast<std::size_t> (a)])
+        {
+            setValue (a, 0.0f);   // already inside this press's gesture
+        }
+        else
+        {
+            param->beginChangeGesture();
+            setValue (a, 0.0f);
+            param->endChangeGesture();
+        }
     }
+    resetThisPress = true;
 }

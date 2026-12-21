@@ -4,6 +4,7 @@
 #include "../plugin/Source/PluginProcessor.h"
 #include "../plugin/Source/Presets.h"
 #include "../plugin/Source/Exporter.h"
+#include "../plugin/Source/PluginEditor.h"
 
 #include <gtest/gtest.h>
 #include <juce_events/juce_events.h>
@@ -1009,4 +1010,111 @@ TEST (Player, ExportDecodeMatchesTheRecordedOutput)
     // Never over an existing file.
     EXPECT_NE (sf2::Exporter::render (job, [] (float) { return true; }), juce::String());
     folder.deleteRecursively();
+}
+
+//==============================================================================
+// A double-click puts a control back exactly on its default, even if the hand moves a pixel
+// during the second press (which used to carry on as a drag and land just off it).
+TEST (Controls, DoubleClickResetIsExactEvenWithAWobble)
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto proc = makeProcessor();
+
+    struct Case { juce::String id; Knob::Kind kind; bool bipolar; };
+    for (const auto& c : { Case { p::capsuleTrim (1), Knob::Kind::Linear, true },
+                           Case { p::gain, Knob::Kind::Small, true },
+                           Case { p::yaw, Knob::Kind::Small, true } })
+    {
+        SCOPED_TRACE (c.id.toStdString());
+        Knob knob (proc->apvts, c.id, "Test", c.kind, c.bipolar);
+        knob.setSize (260, 120);
+        auto& dial = knob.dial;
+        auto* param = proc->apvts.getParameter (c.id);
+        const float start = param->convertFrom0to1 (0.8f);
+        set (*proc, c.id, start);
+        ASSERT_NEAR (dial.getValue(), start, 0.05);
+
+        // Press near the thumb, where a double-click usually lands.
+        const auto at = dial.getLocalBounds().getCentre().toFloat();
+        auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const auto now = juce::Time::getCurrentTime();
+        auto event = [&] (juce::Point<float> pos, int clicks, bool dragged)
+        {
+            return juce::MouseEvent (source, pos, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                     &dial, &dial, now, at, now, clicks, dragged);
+        };
+
+        dial.mouseDown (event (at, 1, false));
+        dial.mouseUp (event (at, 1, false));
+        dial.mouseDown (event (at, 2, false));
+        dial.mouseDoubleClick (event (at, 2, false));
+        dial.mouseDrag (event (at.translated (3.0f, -2.0f), 2, true));
+        dial.mouseUp (event (at.translated (3.0f, -2.0f), 2, true));
+
+        EXPECT_EQ (get (*proc, c.id), 0.0f);
+        EXPECT_EQ (dial.getValue(), 0.0);
+
+        // The next ordinary drag still works.
+        dial.mouseDown (event (at, 1, false));
+        dial.mouseDrag (event (at.translated (40.0f, -40.0f), 1, true));
+        dial.mouseUp (event (at.translated (40.0f, -40.0f), 1, true));
+        EXPECT_NE (get (*proc, c.id), 0.0f);
+    }
+}
+
+// The same for the orientation control: in 2D a press on a dial jumps it to the pointer, so the
+// second press of a double-click used to land the dial wherever the pointer was, just off zero.
+TEST (Controls, OrientationDoubleClickZeroesExactly)
+{
+    juce::ScopedJuceInitialiser_GUI gui;
+    auto proc = makeProcessor();
+
+    for (const bool twoD : { true, false })
+    {
+        SCOPED_TRACE (twoD ? "2D" : "3D");
+        proc->apvts.state.setProperty ("orientationLook", twoD ? "2D" : "3D", nullptr);
+        OrientationView view (proc->apvts);
+        view.setSize (420, 220);
+
+        // A point on the Rotate dial's face (2D), or on the ball (3D), off the zero line.
+        juce::Point<float> at;
+        if (twoD)
+        {
+            auto col = view.columnFor (0).toFloat();
+            col.removeFromTop (14.0f);
+            const float size = juce::jmin (col.getWidth() - 4.0f, col.getHeight());
+            const auto dial = col.withSizeKeepingCentre (size, size).withY (col.getY());
+            at = dial.getCentre().translated (size * 0.25f, -size * 0.15f);
+        }
+        else
+        {
+            at = view.columnFor (1).toFloat().getCentre();
+        }
+
+        for (auto id : { p::yaw, p::pitch, p::roll })
+            set (*proc, id, 40.0f);
+
+        auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const auto now = juce::Time::getCurrentTime();
+        auto event = [&] (juce::Point<float> pos, int clicks, bool dragged)
+        {
+            return juce::MouseEvent (source, pos, juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                     &view, &view, now, at, now, clicks, dragged);
+        };
+        const auto wobble = at.translated (12.0f, 9.0f);   // past the drag threshold
+
+        view.mouseDown (event (at, 1, false));
+        view.mouseUp (event (at, 1, false));
+        view.mouseDown (event (at, 2, false));
+        view.mouseDoubleClick (event (at, 2, false));
+        view.mouseDrag (event (wobble, 2, true));
+        view.mouseUp (event (wobble, 2, true));
+
+        EXPECT_EQ (get (*proc, p::yaw), 0.0f);
+        if (! twoD)   // 3D zeroes all three; 2D only the dial clicked
+        {
+            EXPECT_EQ (get (*proc, p::pitch), 0.0f);
+            EXPECT_EQ (get (*proc, p::roll), 0.0f);
+        }
+    }
 }

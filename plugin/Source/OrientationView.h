@@ -69,6 +69,7 @@ private:
     std::array<float, 3> dragStart {};        // 3D: values at mouse down
     std::array<bool, 3> inGesture {};
     bool armed = false;                       // the press landed on a control
+    bool resetThisPress = false;              // a double-click zeroed it: ignore the rest of the press
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OrientationView)
 };
