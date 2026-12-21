@@ -13,6 +13,26 @@ namespace
     }
 } // namespace
 
+namespace
+{
+/** A linear range that snaps to its step in double precision, so a value that should be 0 is
+    exactly 0. JUCE snaps in float, and on macOS that left a reset control at -1.3e-7 (shown as
+    "-0.00 dB") or 2.7e-6 instead of 0. Every range here starts on a whole number of steps. */
+juce::NormalisableRange<float> steppedRange (float start, float end, float step)
+{
+    juce::NormalisableRange<float> r (start, end,
+        [] (float s, float e, float v) { return s + v * (e - s); },
+        [] (float s, float e, float v) { return (v - s) / (e - s); },
+        [step] (float s, float e, float v)
+        {
+            const double snapped = std::round (static_cast<double> (v) / step) * step;
+            return juce::jlimit (s, e, static_cast<float> (snapped));
+        });
+    r.interval = step;
+    return r;
+}
+} // namespace
+
 juce::String capsuleTrim (int capsule)   { return "capsuleTrim" + juce::String (capsule); }
 juce::String capsuleInvert (int capsule) { return "capsuleInvert" + juce::String (capsule); }
 
@@ -33,11 +53,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
 
     auto degrees = AudioParameterFloatAttributes().withLabel (juce::CharPointer_UTF8 ("\xc2\xb0"));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { yaw, 1 }, "Rotate (yaw)",
-                    NormalisableRange<float> (-180.0f, 180.0f, 0.1f), 0.0f, degrees));
+                    steppedRange (-180.0f, 180.0f, 0.1f), 0.0f, degrees));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { pitch, 1 }, "Tilt (pitch)",
-                    NormalisableRange<float> (-90.0f, 90.0f, 0.1f), 0.0f, degrees));
+                    steppedRange (-90.0f, 90.0f, 0.1f), 0.0f, degrees));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { roll, 1 }, "Tumble (roll)",
-                    NormalisableRange<float> (-180.0f, 180.0f, 0.1f), 0.0f, degrees));
+                    steppedRange (-180.0f, 180.0f, 0.1f), 0.0f, degrees));
 
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { pattern, 1 }, "Polar pattern",
                     NormalisableRange<float> (0.0f, 1.0f, 0.01f), 0.5f,
@@ -45,7 +65,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { stereoAngle, 1 }, "Stereo angle",
                     NormalisableRange<float> (0.0f, 180.0f, 0.1f), 90.0f, degrees));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { gain, 1 }, "Output gain",
-                    NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f,
+                    steppedRange (-24.0f, 24.0f, 0.1f), 0.0f,
                     AudioParameterFloatAttributes().withLabel ("dB")));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { lfeCutoff, 1 }, "LFE cutoff",
                     NormalisableRange<float> (40.0f, 200.0f, 1.0f), 120.0f,
@@ -66,7 +86,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     for (int c = 1; c <= 4; ++c)
     {
         layout.add (std::make_unique<AudioParameterFloat> (ParameterID { capsuleTrim (c), 2 }, "Capsule " + String (c) + " trim",
-                        NormalisableRange<float> (-6.0f, 6.0f, 0.01f), 0.0f, AudioParameterFloatAttributes().withLabel ("dB")));
+                        steppedRange (-6.0f, 6.0f, 0.01f), 0.0f, AudioParameterFloatAttributes().withLabel ("dB")));
         layout.add (std::make_unique<AudioParameterBool> (ParameterID { capsuleInvert (c), 2 }, "Capsule " + String (c) + " polarity invert", false));
     }
     layout.add (std::make_unique<AudioParameterChoice> (ParameterID { stereoType, 2 }, "Stereo output",
@@ -81,7 +101,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createLayout()
     // v1.4
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { limiterOn, 4 }, "Limiter", false));
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { limiterCeiling, 4 }, "Limiter ceiling",
-                    NormalisableRange<float> (-12.0f, 0.0f, 0.1f), -1.0f,
+                    steppedRange (-12.0f, 0.0f, 0.1f), -1.0f,
                     AudioParameterFloatAttributes().withLabel ("dBTP")));
     {
         NormalisableRange<float> release (10.0f, 1000.0f, 1.0f);
