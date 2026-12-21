@@ -182,6 +182,8 @@ public:
     void applyTakeSetup (const sf2::TakeInfo&);
     void restoreLiveMicSetup();
     bool isTakeSetupApplied() const noexcept { return ! liveMicSetup.empty(); }
+    /** Message thread: a mic-setup parameter's live value (kept aside while a take's setup is on). */
+    float getLiveMicSetupValue (const juce::String& paramId) const;
 
     /** The engine's settings now (for Export Decode). */
     sf2::EngineParams getEngineParams() const noexcept { return readParams(); }

@@ -795,6 +795,15 @@ void SF2AudioProcessor::applyTakeSetup (const sf2::TakeInfo& take)
     }
 }
 
+float SF2AudioProcessor::getLiveMicSetupValue (const juce::String& paramId) const
+{
+    const int index = sf2::presets::setupParameterIds().indexOf (paramId);
+    if (index >= 0 && index < static_cast<int> (liveMicSetup.size()))
+        return liveMicSetup[static_cast<std::size_t> (index)];
+    auto* v = apvts.getRawParameterValue (paramId);
+    return v != nullptr ? v->load() : 0.0f;
+}
+
 void SF2AudioProcessor::restoreLiveMicSetup()
 {
     if (liveMicSetup.empty())
